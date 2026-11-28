@@ -64,6 +64,15 @@ data for them only. A package whose GPU code does not cover the card is refused 
 The RX 6000 packages are offered only to a PC whose card reports gfx1030 or gfx1031. They run the plain kernels: RDNA2 has no
 matrix cores, and hipBLASLt ships no gfx1030 kernels, so there is no tuning table.
 
+**Two AMD families in one PC (build it yourself).** The engine already accepts a list of GPU architectures, so one build can
+hold RDNA2 and RDNA4 code: gfx1030 / 1031 / 1032 and gfx1200 / 1201. An RX 6800 / 6700 XT and an RX 9060 / 9070 (or Radeon
+AI PRO R9700) then use one engine and one Strata install, with no switch between builds. Package such a build as variant
+`rdna24` and a package with that variant then wins update picking when the PC has a card of each family; it keeps the smaller
+family's package on a PC with only one family. A build added with `strata components add-build` is pinned by the person instead
+(the same engine, no feed entry needed). The two cards can also be used in one layer split: name them with `--gpu 0,1` (or `--gpus all` in a
+source checkout). `rdna24` is not one of the packages published in 0.2.21; the RDNA2 half of this build is not tested by the
+maintainers on a real RX 6000 card. See [Build](#build) and the Windows build note below.
+
 **Automatic card.** With no card named in the model's settings, the engine start asks the package's
 `strata-device --list-devices` and skips cards the package has no code for and integrated chips, while a card of its own can
 run. `HIP_VISIBLE_DEVICES`, a `"gpu"` in the settings file or `hip_ordinal` is never overridden.
@@ -120,8 +129,15 @@ tested path there.
 | `--gpus all` | Every supported card, most VRAM first |
 | `--gpu-roles 1=main,0=helper` | Say the roles yourself ([MULTI_GPU.md](MULTI_GPU.md)) |
 
-Every chosen card must be one of the supported architectures. Cards of two families (for example gfx1100 and gfx1201) need
-a system ROCm 7, because AMD's wheels hold one family. A split pays only when no single card holds the model's experts.
+Every chosen card must be one of the supported architectures. A build for cards of two families needs a system ROCm 7 with
+libraries for both, because AMD's TheRock wheel indexes hold one family each; the `rdna24` build below is made that way for
+RDNA2 and RDNA4. A split pays only when no single card holds the model's experts. To compile one engine for the cards yourself:
+
+```sh
+cmake -S engine -B build-hip -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF \
+  "-DCMAKE_HIP_ARCHITECTURES=gfx1031;gfx1200"
+cmake --build build-hip --target strata -j2
+```
 
 Setup does not offer tuning (calibration) on AMD. A tuning run by hand (`./setup.sh --calibrate`) is saved for that AMD card and
 reused. The Monitor shows the card's load, VRAM, temperature and power from Linux sysfs.
@@ -171,7 +187,17 @@ engine\strata-device.exe --selftest
 admin, no AMD GPU) installs ROCm from AMD's TheRock wheels into `.rocm-win`, builds, and packages
 `dist\strata-windows-x64-hip.zip`. `START-HERE.bat --backend hip --prebuilt dist\` installs that one.
 `terminal\tools\hip\build_windows.bat tests` also builds the HIP tests. `STRATA_HIP_ARCHS` picks other architectures; for the RX 6000
-package use `STRATA_HIP_ARCHS="gfx1030;gfx1031"` and `package_engine.py --variant rdna2`.
+package use `STRATA_HIP_ARCHS="gfx1030;gfx1031"` and `package_engine.py --variant rdna2`. For one build that runs on an RX 6000
+card *and* an RX 9060 / 9070 card:
+
+```bat
+set STRATA_HIP_ARCHS=gfx1030;gfx1031;gfx1032;gfx1200;gfx1201
+terminal\tools\hip\build_windows.bat
+strata components add-build dist\strata-windows-x64-hip
+```
+
+The binary itself already accepts the list (see [Build](#build)); `add-build` makes the local engine the one in use until you
+run `strata components use newest`. The same list works in `VARIANT=rdna24 tools/packaging/build_hip_linux.sh` on Linux.
 
 ## Build
 

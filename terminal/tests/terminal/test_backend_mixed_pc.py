@@ -143,6 +143,18 @@ class MixedPcEngines(UpdaterCase):
         self.assertTrue(report["usable"], report["notice"])
         self.assertEqual((report["backend"], report["engine"]["backend"]), ("hip", "hip"))
 
+    def test_a_combined_package_is_chosen_on_a_pc_with_both_families_only(self):
+        combined = self.components / "engine" / f"0.1.60-{self.platform}-hip-rdna24"
+        shutil.copytree(self.amd, combined)
+        manifest = json.loads((combined / ec.MANIFEST).read_text())
+        manifest.update(variant="rdna24", archs=["gfx1030", "gfx1031", "gfx1032", "gfx1200", "gfx1201"])
+        (combined / ec.MANIFEST).write_text(json.dumps(manifest))
+        with mock.patch.object(ec, "hip_archs_present", return_value=["gfx1031", "gfx1200"]), \
+                mock.patch.object(ec, "hip_cards_present", return_value=[]):
+            self.assertEqual(ec.resolve(self.components, backend="hip").root.name, combined.name)
+            with mock.patch.object(ec, "hip_archs_present", return_value=["gfx1031"]):
+                self.assertEqual(ec.resolve(self.components, backend="hip").root.name, self.amd.name)
+
     def test_switching_to_the_amd_engine_keeps_the_amd_choice(self):
         hardware = {**self.hardware, "makes": ["cuda", "hip"]}
         with mock.patch.object(updater, "detect_hardware", side_effect=lambda environ=None: {**hardware, "backend": ec.saved_backend() or "cuda"}):

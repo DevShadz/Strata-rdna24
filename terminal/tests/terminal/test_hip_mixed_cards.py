@@ -25,6 +25,9 @@ FEED = [
     pkg("0.1.65", "rx9070", ("gfx1200", "gfx1201")),
     pkg("0.1.65", "rx6000", ("gfx1030", "gfx1031", "gfx1032")),
 ]
+# the combined package: one build with code for RDNA2 and RDNA4, for a PC that holds a card of each
+COMBINED = pkg("0.1.65", "rdna24", ("gfx1030", "gfx1031", "gfx1032", "gfx1200", "gfx1201"))
+MIXED = FEED + [COMBINED]
 
 
 def hw(gfx, main="", **extra):
@@ -81,6 +84,23 @@ class PackageChoice(unittest.TestCase):
         got, _ = pick(hw(["gfx1103", "gfx1201"], main="gfx1201", variant_wanted="rx7900"))
         self.assertEqual(got, "rx9070")
 
+    def test_a_pc_with_an_rx6000_and_an_rx9000_takes_the_combined_build(self):
+        # one engine with code for both cards: feed order and which card the model runs on must not change the choice
+        for feed in (MIXED, list(reversed(MIXED))):
+            for gfx, main in ((["gfx1031", "gfx1200"], ""), (["gfx1030", "gfx1200"], "gfx1030"),
+                              (["gfx1031", "gfx1201"], "gfx1201"), (["gfx1032", "gfx1201", "gfx1103"], "")):
+                self.assertEqual(pick(hw(gfx, main=main), feed)[0], "rdna24", (gfx, main))
+
+    def test_a_newer_family_build_does_not_beat_the_build_that_covers_both_cards(self):
+        newer = [pkg("0.1.66", "rx9070", ("gfx1200", "gfx1201")), COMBINED]
+        self.assertEqual(pick(hw(["gfx1031", "gfx1200"]), newer)[0], "rdna24")
+
+    def test_the_combined_build_does_not_take_a_pc_it_covers_less_of(self):
+        for gfx, main, want in ((["gfx1031"], "", "rx6000"), (["gfx1201"], "", "rx9070"),
+                                (["gfx1200", "gfx1201"], "", "rx9070"), (["gfx1030", "gfx1031"], "", "rx6000"),
+                                (["gfx1031", "gfx1100"], "", "rx7900"), (["gfx1031", "gfx1100"], "gfx1031", "rx6000")):
+            self.assertEqual(pick(hw(gfx, main=main), MIXED)[0], want, (gfx, main))
+
 
 class Helpers(unittest.TestCase):
     def test_counted(self):
@@ -88,6 +108,35 @@ class Helpers(unittest.TestCase):
         self.assertEqual(ec.hip_counted(["gfx1103"]), ["gfx1103"])
         self.assertEqual(ec.hip_counted(["GFX1100:xnack-", "gfx1150"]), ["gfx1100"])
         self.assertEqual(ec.hip_counted([]), [])
+
+    def test_covers_count(self):
+        archs = ("gfx1030", "gfx1031", "gfx1032", "gfx1200", "gfx1201")
+        self.assertEqual(ec.hip_covers_count(archs, ["gfx1031", "gfx1200", "gfx1103"]), 2)
+        self.assertEqual(ec.hip_covers_count(archs, ["gfx1031"]), 1)
+        self.assertEqual(ec.hip_covers_count(("gfx1200", "gfx1201"), ["gfx1031", "gfx1200"]), 1)
+        self.assertEqual(ec.hip_covers_count(archs, []), 0)
+
+    def test_the_windows_build_quotes_the_rocm_paths(self):
+        """CMake writes CMAKE_HIP_FLAGS into the ninja file verbatim: an unquoted path with a space reaches clang++ as two
+        arguments and the HIP compiler test fails. The quotes are harmless on a space-free path (D:\\Projects_Git\\strata)."""
+        script = (Path(__file__).resolve().parents[2] / "tools" / "hip" / "build_windows.bat").read_text(encoding="utf-8")
+        self.assertEqual(script.count('--rocm-path=\\"'), 3)          # engine HIP, reader CXX, reader HIP
+        self.assertEqual(script.count('--rocm-device-lib-path=\\"'), 3)
+
+    def test_the_windows_build_prefers_the_newest_visual_studio(self):
+        """VS 2019's CRT (14.29) makes TheRock's HIP runtime see no GPU; the newest VS with vcvars64.bat is the one with
+        the CRT the bundled amdhip64_7.dll is built against."""
+        script = (Path(__file__).resolve().parents[2] / "tools" / "hip" / "build_windows.bat").read_text(encoding="utf-8")
+        self.assertIn("-all -products * -sort", script)
+        self.assertNotIn("-latest", script)
+
+    def test_the_windows_build_does_not_depend_on_the_generated_sdk_launcher(self):
+        """Scripts\\rocm-sdk.exe records the venv's absolute path at creation; after the checkout moves it silently exits 1.
+        `python -m rocm_sdk` reads its own module path and works from the new folder."""
+        script = (Path(__file__).resolve().parents[2] / "tools" / "hip" / "build_windows.bat").read_text(encoding="utf-8")
+        self.assertNotIn("rocm-sdk.exe", script)
+        self.assertIn('python.exe" -m rocm_sdk init', script)
+        self.assertIn('python.exe" -m rocm_sdk path --root', script)
 
     def test_igpu_lists_agree(self):
         from serve.server_parts import engines

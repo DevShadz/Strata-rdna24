@@ -57,6 +57,24 @@ class AddBuild(UpdaterCase):
             with self.assertRaises(ec.IntegrityProblem):
                 ec.verify_signature(pkg)
 
+    def test_lib_dirs_from_build_json_come_with_the_package(self):
+        """A Windows HIP build keeps its ROCm DLLs and kernel data in rocm/bin; a local build must carry that folder or the
+        engine cannot load its libraries (the same layout the signed packages declare in BUILD.json)."""
+        self.install_current()
+        build = self.build()
+        record = json.loads((build / "BUILD.json").read_text())
+        record["lib_dirs"] = ["rocm/bin"]
+        (build / "BUILD.json").write_text(json.dumps(record))
+        (build / "rocm" / "bin").mkdir(parents=True)
+        (build / "rocm" / "bin" / "librocblas.so").write_bytes(b"x" * 100)
+        (build / "rocm" / "bin" / "kernels.dat").write_bytes(b"y" * 200)
+        out = self.add(build)
+        pkg = ec.read_manifest(self.components / "engine" / out["folder"])
+        names = {f[0] for f in pkg.files}
+        self.assertTrue({"rocm/bin/librocblas.so", "rocm/bin/kernels.dat"} <= names, names)
+        self.assertEqual(ec.package_lib_dirs(pkg.root)[-1], str(pkg.root / "rocm" / "bin"))
+        ec.verify(pkg, full=True)
+
     def test_never_picked_by_itself_and_used_when_chosen(self):
         self.install_current()                                           # a released engine, older than the build
         out = self.add(self.build())
@@ -130,6 +148,22 @@ class BuildRecord(unittest.TestCase):
         # the Linux CUDA packages write one string (0.1.62 cuda12 / cuda13 BUILD.json)
         self.assertEqual(local_engine.archs_of({"archs": "75;86;89;120"}, "cuda"), ["sm_75", "sm_86", "sm_89", "sm_120"])
         self.assertEqual(local_engine.archs_of({"archs": "60;61;70;75;80;86;120;89"}, "cuda")[:3], ["sm_60", "sm_61", "sm_70"])
+
+    def test_lib_dirs_are_part_of_the_build_files(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            exe = root / "strata"
+            exe.write_text("")
+            (root / "other.txt").write_text("")
+            (root / "rocm" / "bin").mkdir(parents=True)
+            dll = root / "rocm" / "bin" / "librocblas.so"
+            dll.write_bytes(b"x" * 10)
+            device = root / "strata-device"
+            device.write_text("")
+            split = root / "strata-split-2-amd"
+            split.write_text("")
+            self.assertEqual(local_engine._files(root, exe, ["rocm/bin"]), [exe, device, split, dll])
 
 
 if __name__ == "__main__":

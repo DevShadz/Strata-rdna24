@@ -4,7 +4,8 @@ The released engines are signed packages from the feed; a PC they cannot run on 
 build folder into a package beside the others: the entrypoint must run (`strata --version` within ADD_TIMEOUT_S; an engine that dies, for example
 with an illegal instruction, is refused with that reason), its family (backend) and card architectures come from its BUILD.json (or --backend),
 a family this PC cannot run is refused, the files are copied into <components>/engine/<version>-<platform>-<backend>-local/ with a manifest
-that lists every file's SHA-256 and says "local": true and no signature. It becomes the engine in use by the person's own choice (the same
+that lists every file's SHA-256 and says "local": true and no signature. Folders named in BUILD.json's `lib_dirs` come too
+(a Windows HIP build keeps its ROCm DLLs in rocm/bin). It becomes the engine in use by the person's own choice (the same
 switch as `strata components use`). A local package is never picked by itself: only while it is the chosen one (engine_component.resolve).
 `strata components use newest` goes back to the released engines and `strata components remove <folder>` deletes it.
 STRATA_REQUIRE_SIGNED_COMPONENTS=1 refuses it like any unsigned package. Nothing is downloaded and nothing outside the components folder changes."""
@@ -27,9 +28,11 @@ from strata_control.targets import backend_supported, host_platform
 
 ADD_TIMEOUT_S = 10.0
 LOCAL_SUFFIX = "-local"
-#: the files a build folder contributes: the entrypoint, its runtime libraries beside it, the picture readers, its build record
+#: the files a build folder contributes: the entrypoint, its runtime libraries, the picture readers, the device / split tools, its build record
 _LIB = re.compile(r"\.(so(\.\d+)*|dll|dylib)$", re.IGNORECASE)
-_HELPERS = ("strata-vision", "strata-vision.exe", "strata-vision-hip", "strata-vision-hip.exe", "strata-vision-sycl", "strata-vision-sycl.exe")
+_HELPERS = ("strata-vision", "strata-vision.exe", "strata-vision-hip", "strata-vision-hip.exe", "strata-vision-sycl", "strata-vision-sycl.exe",
+            "strata-device", "strata-device.exe", "strata-split-2-amd", "strata-split-2-amd.exe", "strata-split-3-amd", "strata-split-3-amd.exe",
+            "strata-split-4-amd", "strata-split-4-amd.exe")
 
 
 class AddBuildError(ValueError):
@@ -106,13 +109,19 @@ def archs_of(build: dict, backend: str) -> list[str]:
     return out
 
 
-def _files(folder: Path, exe: Path) -> list[Path]:
+def _files(folder: Path, exe: Path, lib_dirs=()) -> list[Path]:
+    """The engine's own files: the entrypoint, the libraries and helpers beside it, BUILD.json, and (for a Windows HIP build)
+    the folders BUILD.json names in `lib_dirs` (the ROCm DLLs and their kernel data live in rocm/bin)."""
     picked = [exe]
     for path in sorted(folder.iterdir()):
         if path == exe or not path.is_file():
             continue
         if _LIB.search(path.name) or path.name in _HELPERS or path.name == "BUILD.json":
             picked.append(path)
+    for name in lib_dirs:                                  # validated by ec.package_lib_dirs before it gets here
+        for path in sorted((folder / name).rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                picked.append(path)
     return picked
 
 
@@ -144,6 +153,7 @@ def add_build(root: Path, folder: Path, *, backend: str | None = None, detected:
         raise AddBuildError(f"this is a {family} engine, and this computer's graphics card needs a {detected} engine", 5)
     version = _version_of(exe, folder)
     archs = archs_of(build, family)
+    lib_dirs = [str(Path(d).relative_to(folder)) for d in ec.package_lib_dirs(folder)[1:]]
     if not archs and family == "cuda":
         archs = list(ec.cuda_archs_present())            # built here, for this PC's cards (setup --build builds for them)
     elif not archs and family == "hip":
@@ -159,10 +169,12 @@ def add_build(root: Path, folder: Path, *, backend: str | None = None, detected:
     staging = Path(tempfile.mkdtemp(prefix=".add-", dir=engines))
     try:
         entries = []
-        for src in _files(folder, exe):
-            dst = staging / src.name
+        for src in _files(folder, exe, lib_dirs):
+            rel = src.relative_to(folder)
+            dst = staging / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
-            entries.append({"path": src.name, "sha256": _sha256(dst), "bytes": dst.stat().st_size})
+            entries.append({"path": rel.as_posix(), "sha256": _sha256(dst), "bytes": dst.stat().st_size})
         manifest = {"schema_version": 2, "id": ec.COMPONENT_ID, "name": ec.COMPONENT_ID, "version": version, "platform": target,
                     "backend": family, "archs": archs, "min_driver": {}, "build_id": "local:" + str(build.get("source") or "unknown"),
                     "min_runtime": None, "entrypoint": exe.name, "files": entries, "signature": None, "local": True,

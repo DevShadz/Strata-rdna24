@@ -1103,9 +1103,18 @@ def no_package_note(archs) -> str | None:
 
 
 def hip_preference(archs) -> int:
-    """Tie-break between two AMD engine packages of one version that both cover a PC (a computer with an RX 7900 beside an RX 6800): the
-    RX 6000 package (gfx103x code only) never wins over another family's, so adding it changed nothing for a PC that was served before."""
+    """Tie-break between two AMD engine packages that both cover a PC (a computer with an RX 7900 beside an RX 6800): the
+    RX 6000 package (gfx103x code only) never wins over another family's, so adding it changed nothing for a PC that was served before.
+
+    A build for several families at once (the `rdna24` package: RDNA2 and RDNA4 code) ranks below every family's own build. It wins
+    only through `hip_covers_count`, on a PC whose cards it covers all of (an RX 6800 beside an RX 9060); on one card, or on cards of
+    two other families, the smaller package is kept."""
     archs = [str(a) for a in archs or ()]
+    # the discrete families only: a build for one card family plus integrated Radeons (the rx7900 package lists gfx1103 / gfx1150)
+    # is that family's build, not a combined one
+    families = {hip_family(_gfx_base(a)) for a in archs if _gfx_base(a) and _gfx_base(a) not in HIP_IGPU_ARCHS}
+    if len(families) > 1:
+        return -1
     return 0 if archs and all(a.startswith("gfx103") for a in archs) else 1
 
 
@@ -1127,6 +1136,17 @@ def hip_counted(present, main: str = "") -> list[str]:
         return [_gfx_base(main)]
     discrete = [a for a in base if a not in HIP_IGPU_ARCHS]
     return discrete or base
+
+
+def hip_covers_count(archs, present, main: str = "") -> int:
+    """How many of this PC's counted AMD cards (`hip_counted`: the discrete cards, or the only iGPU) the build has code for.
+
+    A PC with cards of two families (an RX 6000 beside an RX 9000) needs one build that covers both to put them in one engine: the
+    selection prefers the build covering more of the cards, so a combined `rdna24` package wins over either family's own package.
+    A single-family PC is unchanged: there every fitting build covers one card, and the smaller family package wins the later
+    tie-break."""
+    have = set(hip_counted(present, main))
+    return len({_gfx_base(a) for a in archs or ()} & have)
 
 
 def hip_covers_main(archs, main: str) -> int:
@@ -1300,8 +1320,10 @@ def resolve(root: Path | None = None, *, backend: str | None = None, target: str
         names = ", ".join(item.root.name for item in chosen_only)
         raise EngineMissing(f"the only engine for this PC is a local build you haven't chosen ({names}): `strata components use {chosen_only[0].root.name}` uses it",
                             base, problems=problems)
-    # newest version first; with equal versions the build for the newer driver (the CUDA 13 build beside the CUDA 12 one)
-    return max(usable, key=lambda item: (_version_key(item.version), _version_key(item.min_driver.get("nvidia", "0")),
+    # the AMD build covering the most of this PC's cards first (a `rdna24` build for an RX 6800 beside an RX 9060), then the newest
+    # version; with equal versions the build for the newer driver (the CUDA 13 build beside the CUDA 12 one)
+    return max(usable, key=lambda item: (hip_covers_count(item.hip_archs, hip_here, hip_main) if item.backend == "hip" else 0,
+                                         _version_key(item.version), _version_key(item.min_driver.get("nvidia", "0")),
                                          hip_covers_main(item.hip_archs, hip_main), hip_preference(item.hip_archs),
                                          arch_native(item.cuda_archs, archs_here)))
 

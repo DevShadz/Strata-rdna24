@@ -89,7 +89,9 @@ estimated 2 GB of its own buffers.
   prompt buffers. If you name it with `--gpus`, setup states the risk and asks (`--yes` goes ahead).
 - Intel GPUs in a split, and a mix of NVIDIA and AMD cards. An engine drives one make of card. The app, `strata launch` and setup
   offer only the cards the engine can drive, and say so when the other make has the bigger card. AMD cards share a model among
-  themselves: `./setup.sh --backend hip --gpus 1,0` ([AMD_HIP.md](AMD_HIP.md)).
+  themselves: `./setup.sh --backend hip --gpus 1,0` ([AMD_HIP.md](AMD_HIP.md)). Two AMD families in one PC (an RX 6000 beside an
+  RX 9000 / R9700) need one engine built for both; see the two-families note in [AMD_HIP.md](AMD_HIP.md). No such package is in
+  0.2.21, but the engine and the build scripts support it.
   A prompt read on one card and an answer made on another, with the session handed over in RAM, is a different opt-in: [SPLIT_SERVE.md](SPLIT_SERVE.md).
 
 ## How the split works

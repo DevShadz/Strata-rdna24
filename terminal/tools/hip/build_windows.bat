@@ -15,6 +15,10 @@ rem   STRATA_HIP_ARCHS     gfx1100;gfx1101;gfx1102;gfx1200;gfx1201;gfx1030;gfx10
 rem                        gfx1031 = RX 6700 XT / 6800M, #915 #1078; drop it from the list to build the zip without it)
 rem                        The release packages are built one per card family: rx9070 = gfx1200;gfx1201, rdna3 = gfx1100;gfx1101;gfx1102;gfx1151,
 rem                        rdna2 (0.2.2, RX 6000: built, not tested on a real card) = gfx1030;gfx1031;gfx1032 (gfx1032 from 0.2.16, #5174); each then goes through package_engine.py --variant <name>
+rem                        One build for an RX 6000 card beside an RX 9000 / R9700 card: set
+rem                          STRATA_HIP_ARCHS=gfx1030;gfx1031;gfx1032;gfx1200;gfx1201
+rem                        and package the stage with package_engine.py --variant rdna24. The engine already holds code for both families;
+rem                        the separate packages were what forced a switch between cards.
 rem   STRATA_ROCM_VERSION  10.2.0a20260930        STRATA_ROCM_INDEX  https://nightly.repo.amd.com/rocm/whl-next/
 rem   ROCM_VENV            <repo>\.rocm-win       BUILD_DIR          <repo>\build-hip-win     DIST_DIR  <repo>\dist
 rem   STRATA_GGML_DIR      optional override (kept for two releases): a llama.cpp checkout to take ggml from; default: the vendored third_party/strata-ggml
@@ -35,6 +39,8 @@ set "TESTS=OFF"
 if /i "%~1"=="tests" set "TESTS=ON"
 
 rem ---- 1. ROCm (TheRock wheels: the compiler, the HIP runtime, hipBLAS/hipBLASLt/rocBLAS, a device package per arch)
+rem The SDK CLI runs as `python -m rocm_sdk`, not through the generated launcher in Scripts: that launcher records the
+rem venv's old absolute path and stops working when the checkout is moved (D:\Projects Git -> D:\Projects_Git).
 set "PY="
 py -3 -c "import sys" >nul 2>nul && set "PY=py -3"
 if not defined PY python -c "import sys" >nul 2>nul && set "PY=python"
@@ -49,10 +55,10 @@ if exist "%STAMP%" set /p HAVE=<"%STAMP%"
 if not "!HAVE!"=="!WANT!" if not "%STRATA_ROCM_KEEP%"=="1" (
   echo Installing ROCm %STRATA_ROCM_VERSION% [%EXTRAS%] into %ROCM_VENV% ...
   "%ROCM_VENV%\Scripts\python.exe" -m pip install --disable-pip-version-check --index-url "%STRATA_ROCM_INDEX%" "rocm[%EXTRAS%]==%STRATA_ROCM_VERSION%" || exit /b 1
-  "%ROCM_VENV%\Scripts\rocm-sdk.exe" init || exit /b 1
+  "%ROCM_VENV%\Scripts\python.exe" -m rocm_sdk init || exit /b 1
   >"%STAMP%" echo !WANT!
 )
-for /f "delims=" %%R in ('"%ROCM_VENV%\Scripts\rocm-sdk.exe" path --root') do set "ROCM=%%R"
+for /f "delims=" %%R in ('"%ROCM_VENV%\Scripts\python.exe" -m rocm_sdk path --root') do set "ROCM=%%R"
 if not exist "%ROCM%\lib\llvm\bin\clang++.exe" (echo ROCm has no compiler in "%ROCM%" & exit /b 1)
 set "ROCM_F=%ROCM:\=/%"
 set "BITCODE=%ROCM_F%/lib/llvm/amdgcn/bitcode"
@@ -60,7 +66,11 @@ set "BITCODE=%ROCM_F%/lib/llvm/amdgcn/bitcode"
 rem ---- 2. MSVC: the linker, the C runtime and the Windows SDK (ROCm's clang uses them)
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 set "VS="
-if exist "%VSWHERE%" for /f "delims=" %%V in ('"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath') do set "VS=%%V"
+rem The newest Visual Studio with vcvars64.bat wins. An older VS still builds, but its MSVC runtime (14.29 from
+rem VS 2019) makes TheRock's HIP runtime report "no ROCm-capable device" - the newer CRT (14.44+) does not.
+if exist "%VSWHERE%" for /f "delims=" %%V in ('"%VSWHERE%" -all -products * -sort -property installationPath') do (
+  if not defined VS if exist "%%V\VC\Auxiliary\Build\vcvars64.bat" set "VS=%%V"
+)
 if not defined VS (echo Visual Studio Build Tools with the C++ workload are needed & exit /b 1)
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 set "HIP_PLATFORM=amd"
@@ -69,8 +79,11 @@ set "ROCM_PATH=%ROCM%"
 set "PATH=%ROCM%\bin;%ROCM%\lib\llvm\bin;%PATH%"
 
 rem ---- 3. configure + build (STRATA_PORTABLE: the CPU kernels for an AVX2 baseline, as in the NVIDIA zip)
+rem The two --rocm-* values are quoted for CMake: it writes the flags into the ninja file, and an unquoted path with a
+rem space reaches clang++ as two arguments ("no such file or directory"). The quotes also work on a space-free path
+rem such as D:\Projects_Git\strata.
 set "GGML="
-if defined STRATA_GGML_DIR set "GGML=-DSTRATA_GGML_DIR=%STRATA_GGML_DIR:\=/%"
+if defined STRATA_GGML_DIR set "GGML=\"-DSTRATA_GGML_DIR=%STRATA_GGML_DIR:\=/%\""
 set "BUILD_SPLIT=ON"
 if "%STRATA_NO_SPLIT%"=="1" set "BUILD_SPLIT=OFF"
 if not exist "%BUILD_DIR%\build.ninja" (
@@ -80,7 +93,7 @@ if not exist "%BUILD_DIR%\build.ninja" (
     -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_PORTABLE=ON "-DCMAKE_HIP_ARCHITECTURES=%STRATA_HIP_ARCHS%" ^
     "-DCMAKE_C_COMPILER=%ROCM_F%/lib/llvm/bin/clang.exe" "-DCMAKE_CXX_COMPILER=%ROCM_F%/lib/llvm/bin/clang++.exe" ^
     "-DCMAKE_HIP_COMPILER=%ROCM_F%/lib/llvm/bin/clang++.exe" "-DCMAKE_HIP_COMPILER_ROCM_ROOT=%ROCM_F%" ^
-    "-DCMAKE_PREFIX_PATH=%ROCM_F%" "-DCMAKE_HIP_FLAGS=--rocm-path=%ROCM_F% --rocm-device-lib-path=%BITCODE%" ^
+    "-DCMAKE_PREFIX_PATH=%ROCM_F%" "-DCMAKE_HIP_FLAGS=--rocm-path=\"%ROCM_F%\" --rocm-device-lib-path=\"%BITCODE%\"" ^
     %GGML% %STRATA_CMAKE_EXTRA% || exit /b 1
 )
 if "%TESTS%"=="ON" (
@@ -111,10 +124,10 @@ if not "%STRATA_NO_VISION%"=="1" (
   if not exist "%SRC%\build-vision-hip-win\build.ninja" (
     cmake -G Ninja -S "%SRC%\terminal\tools\vision" -B "%SRC%\build-vision-hip-win" -DCMAKE_BUILD_TYPE=Release ^
       -DSTRATA_VISION_HIP=ON "-DSTRATA_VISION_HIP_ARCHS=%STRATA_VISION_HIP_ARCHS%" -DSTRATA_PORTABLE=ON ^
-      "-DCMAKE_CXX_FLAGS=--rocm-path=%ROCM_F% --rocm-device-lib-path=%BITCODE%" ^
+      "-DCMAKE_CXX_FLAGS=--rocm-path=\"%ROCM_F%\" --rocm-device-lib-path=\"%BITCODE%\"" ^
       "-DCMAKE_C_COMPILER=%ROCM_F%/lib/llvm/bin/clang.exe" "-DCMAKE_CXX_COMPILER=%ROCM_F%/lib/llvm/bin/clang++.exe" ^
       "-DCMAKE_HIP_COMPILER=%ROCM_F%/lib/llvm/bin/clang++.exe" "-DCMAKE_HIP_COMPILER_ROCM_ROOT=%ROCM_F%" ^
-      "-DCMAKE_PREFIX_PATH=%ROCM_F%" "-DCMAKE_HIP_FLAGS=--rocm-path=%ROCM_F% --rocm-device-lib-path=%BITCODE%" || exit /b 1
+      "-DCMAKE_PREFIX_PATH=%ROCM_F%" "-DCMAKE_HIP_FLAGS=--rocm-path=\"%ROCM_F%\" --rocm-device-lib-path=\"%BITCODE%\"" || exit /b 1
   )
   cmake --build "%SRC%\build-vision-hip-win" --target strata-vision || exit /b 1
   set "VISION_ARGS=--vision-cpu %SRC%\build-vision-cpu-win\bin\strata-vision.exe --vision-hip %SRC%\build-vision-hip-win\bin\strata-vision-hip.exe"
