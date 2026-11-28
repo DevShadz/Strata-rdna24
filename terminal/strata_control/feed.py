@@ -759,8 +759,9 @@ def engine_fit_reasons(pkg: EnginePackage, hardware: dict) -> list[str]:
 
 
 def select_engine(packages, hardware: dict) -> tuple[EnginePackage | None, list[str]]:
-    """The best package for this PC and, when none fits, every reason. Best = newest version; with equal versions the build
-    that needs the newer driver (CUDA 13 beside CUDA 12), as `engine_component.resolve` chooses between installed ones."""
+    """The best package for this PC and, when none fits, every reason. Best = the AMD build whose GPU code covers the most of
+    the PC's discrete cards (a `rdna24` build for an RX 6800 beside an RX 9060), then the newest version; with equal versions the
+    build that needs the newer driver (CUDA 13 beside CUDA 12), as `engine_component.resolve` chooses between installed ones."""
     from strata_control import engine_component as ec
     fitting, reasons = [], []
     for pkg in packages:
@@ -786,10 +787,12 @@ def select_engine(packages, hardware: dict) -> tuple[EnginePackage | None, list[
         never does.  Only a tie-break after the version: the newest version still wins; among equal versions the build that runs on every card goes before the one that needs the newer driver."""
         return p.backend != "cuda" or not cards or all(ec.arch_covers(p.archs, [card]) for card in cards)
 
-    best = max(fitting, key=lambda p: (version_key(p.version), every_card(p), ec._version_key(p.min_driver.get("nvidia", "0")),
-                                       ec.hip_covers_main(p.archs, hardware.get("gfx_main") or "") if p.backend == "hip" else 1,
-                                       ec.hip_preference(p.archs) if p.backend == "hip" else 1,
-                                       ec.arch_native(p.archs, hardware.get("cuda_archs") or []) if p.backend == "cuda" else False))
+    best = max(fitting, key=lambda p: (
+        ec.hip_covers_count(p.archs, hardware.get("gfx") or [], hardware.get("gfx_main") or "") if p.backend == "hip" else 0,
+        version_key(p.version), every_card(p), ec._version_key(p.min_driver.get("nvidia", "0")),
+        ec.hip_covers_main(p.archs, hardware.get("gfx_main") or "") if p.backend == "hip" else 1,
+        ec.hip_preference(p.archs) if p.backend == "hip" else 1,
+        ec.arch_native(p.archs, hardware.get("cuda_archs") or []) if p.backend == "cuda" else False))
     kept = str(hardware.get("installed_variant") or "")
     first = max(fitting, key=lambda p: (version_key(p.version), ec._version_key(p.min_driver.get("nvidia", "0"))))
     if best.backend == "cuda" and first.backend == "cuda" and first.variant != best.variant and version_key(first.version) == version_key(best.version) and not every_card(first):
