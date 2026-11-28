@@ -169,6 +169,35 @@ Follow the prompts to download and start a model. [Terminal guide](docs/TERMINAL
 
 <a id="using-it"></a>
 
+## Mixed-Architecture Multi-GPU · RDNA2 + RDNA4 (this fork)
+
+> **This fork** ships a `rdna24` HIP build compiled for both `gfx1030`/`gfx1031`/`gfx1032` (RDNA2: RX 6500/6600/6700/6800/6900)
+> and `gfx1200`/`gfx1201` (RDNA4: RX 9060/9070/9070 XT, Radeon AI PRO R9700).
+> One engine, no switching between builds, Windows and Linux.
+
+Developed and tested on **RX 6700S 8 GB (gfx1032) + RX 9060 XT 16 GB (gfx1200)** on Windows WDDM.
+
+**Engine fixes included in this fork:**
+
+| Fix | What it does |
+| --- | --- |
+| Per-device WDDM VRAM floor | Each card keeps its own safety reserve (8 GB card: ~700 MiB, 16 GB card: ~2560 MiB) instead of inheriting CUDA0's already-adjusted value |
+| Per-device Q8\_0 hyper-connection weights | RDNA4 card gets its full architecture defaults (Q8\_0, `STRATA_GDN_HEAD`, WMMA paths) even when RDNA2 is listed as device 0 |
+| Mixed-arch `--pipeline-windows` | Auto-enables `--pipeline-windows 2` when _any_ stage runs RDNA4 (`gfx1200`/`gfx1201`), not just when device 0 is RDNA4 |
+
+**To use both cards in a single layer split (Windows):**
+
+```bat
+set STRATA_HIP_ARCHS=gfx1030;gfx1031;gfx1032;gfx1200;gfx1201
+terminal\tools\hip\build_windows.bat
+strata components add-build dist\strata-windows-x64-hip
+strata launch --family qwen --model q2_0 --yes --no-tui --gpu 1,0 --layer-split auto --mtp
+```
+
+Put the smaller card first (`--gpu 1,0` = Helper: 6700S, Main: 9060 XT). The engine splits layers proportionally to free VRAM.
+
+See [docs/AMD_HIP.md](docs/AMD_HIP.md#two-amd-families-in-one-pc-build-it-yourself) and [docs/MULTI_GPU.md](docs/MULTI_GPU.md) for tuning options.
+
 ## Tools
 
 **Claude Code · Codex CLI · OpenCode · oh-my-pi · pi.dev · Hermes Agent · OpenClaw**, and more through the OpenAI- and Anthropic-compatible APIs.
