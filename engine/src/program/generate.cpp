@@ -4317,7 +4317,22 @@ int main(int argc, char** argv) {
                 strata::core::apply_gdn_chunked_default(true, all_gfx12);
 #endif
             }
-            strata::core::apply_arch_defaults(ad.gcnArchName, all_igpu, o.batch, kMmqBuilt);
+            if (strata::core::apply_arch_defaults(ad.gcnArchName, all_igpu, o.batch, kMmqBuilt).empty()) {
+                // Mixed-arch HIP rig (e.g. RDNA2 device 0 + RDNA4 device 1): if device 0 has no defaults, still apply
+                // RDNA4 defaults when a discrete gfx12 GPU is visible so the RDNA4 stage keeps its optimizations.
+                int nd_mix = 0;
+                if (cudaGetDeviceCount(&nd_mix) == cudaSuccess) {
+                    for (int d = 1; d < nd_mix && d < 64; ++d) {
+                        cudaDeviceProp od{};
+                        if (cudaGetDeviceProperties(&od, d) == cudaSuccess && !od.integrated &&
+                            strata::kernels::gfx_arch_is_gfx12_wmma(od.gcnArchName)) {
+                            strata::core::apply_arch_defaults(od.gcnArchName, false, o.batch, kMmqBuilt);
+                            break;
+                        }
+                    }
+                    (void) cudaGetLastError();
+                }
+            }
 #if defined(_WIN32)
             const bool win_host = true;
 #else
@@ -6566,7 +6581,19 @@ int main(int argc, char** argv) {
                                             : (mtp_first_ok && mtp_first_default_on() ? 2 : 3);
         bool on = o.serve && multi_gpu && !split_same && split_devs.size() + 1 >= min_st && !(ae != nullptr && std::atoi(ae) == 0);
 #if defined(STRATA_USE_HIP)
-        on = on && decode_defaults_arch_ok();
+        bool has_gfx12_stage = decode_defaults_arch_ok();
+        if (!has_gfx12_stage && multi_gpu) {
+            for (const int sd : split_devs) {
+                cudaDeviceProp sp{};
+                if (cudaGetDeviceProperties(&sp, sd) == cudaSuccess &&
+                    strata::kernels::gfx_arch_is_gfx12_wmma(sp.gcnArchName)) {
+                    has_gfx12_stage = true;
+                    break;
+                }
+            }
+            (void) cudaGetLastError();
+        }
+        on = on && has_gfx12_stage;
 #else
         on = false;
 #endif
@@ -6898,6 +6925,39 @@ int main(int argc, char** argv) {
         const char* v = std::getenv("STRATA_SPLIT_OWN_PLACE");
         return v != nullptr && std::string(v) == "reserve";
     }();
+    const int initial_vram_reserve_mib = o.vram_reserve_mib;
+    auto effective_stage_reserve_mib = [&](int dev, size_t tb) -> int {
+        if (o.vram_reserve_later_mib >= 0) return o.vram_reserve_later_mib;
+        int res = initial_vram_reserve_mib;
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL)
+        if (tb > 0) {
+            cudaDeviceProp wp{};
+            const int d = dev < 0 ? 0 : dev;
+            if (cudaGetDeviceProperties(&wp, d) == cudaSuccess) {
+#if !defined(STRATA_USE_HIP)
+                const bool tcc = wp.tccDriver != 0;
+#else
+                const bool tcc = false;
+#endif
+                if (strata::core::is_wddm_discrete(true, wp.integrated != 0, tcc)) {
+                    res = strata::core::wddm_effective_reserve_mib(
+                        true, o.vram_reserve_given, o.vision, res, (uint64_t) tb,
+                        std::getenv("STRATA_WDDM_VRAM_FLOOR"));
+                }
+#if defined(STRATA_USE_HIP)
+                if (!o.vram_reserve_given && res < 2560) {
+                    res = strata::core::wddm_auto_reserve_mib(wp.integrated != 0, (uint64_t) tb, res, 2560);
+                }
+#endif
+            } else {
+                (void) cudaGetLastError();
+            }
+        }
+#else
+        (void) dev; (void) tb;
+#endif
+        return res;
+    };
     auto stage_room = [&](int dev, bool later, bool drafter, bool search = false) -> int64_t {
         const strata::core::OnDevice on(dev);
         size_t fb = 0, tb = 0;
@@ -6909,7 +6969,7 @@ int main(int argc, char** argv) {
         // it (kLateAllocMib, #4474); a stage did not, and two 16 GB cards ended a start with 131 MiB free and ran out of memory in the first long prompt.  Not under STRATA_DEFAULTS=026.
         const int64_t late_alloc = later && !strata::qwen_defaults_026() ? strata::program::split_walk::kStageLateAllocMib : 0;
         const int64_t base_reserve =
-            (later && o.vram_reserve_later_mib >= 0 ? o.vram_reserve_later_mib : o.vram_reserve_mib) + late_alloc;
+            (later ? (int64_t) effective_stage_reserve_mib(dev, tb) : (int64_t) o.vram_reserve_mib) + late_alloc;
         strata::program::stage_reserve::Inputs rin;
         rin.base_reserve_mib = base_reserve;
         rin.prompt_buffers_mib = pf;
@@ -16137,7 +16197,7 @@ int main(int argc, char** argv) {
                 size_t sf = 0, stot = 0;
                 if (cudaMemGetInfo(&sf, &stot) != cudaSuccess) { (void) cudaGetLastError(); continue; }
                 const int64_t sf_mib = (int64_t) (sf >> 20);
-                const int later_reserve = o.vram_reserve_later_mib >= 0 ? o.vram_reserve_later_mib : o.vram_reserve_mib;
+                const int later_reserve = effective_stage_reserve_mib(stp->dev, stot);
                 if (sf_mib >= 512)
                     std::fprintf(stderr, "strata serve: CUDA%d: %lld MiB of VRAM free with everything loaded\n", stp->dev,
                                  (long long) sf_mib);
