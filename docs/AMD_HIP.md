@@ -70,7 +70,7 @@ AI PRO R9700) then use one engine and one Strata install, with no switch between
 `rdna24` and a package with that variant then wins update picking when the PC has a card of each family; it keeps the smaller
 family's package on a PC with only one family. A build added with `strata components add-build` is pinned by the person instead
 (the same engine, no feed entry needed). The two cards can also be used in one layer split: name them with `--gpu 0,1` (or `--gpus all` in a
-source checkout). `rdna24` is not one of the packages published in 0.2.21; the RDNA2 half of this build is not tested by the
+source checkout). `rdna24` is not one of the published packages; the RDNA2 half of this build is not tested by the
 maintainers on a real RX 6000 card. See [Build](#build) and the Windows build note below.
 
 **Automatic card.** With no card named in the model's settings, the engine start asks the package's
