@@ -3,6 +3,7 @@ covered" counted the iGPU and the first package in feed order won. The engine th
 The discrete cards are what a build has to cover; among builds that do, the one for the card the model runs on wins."""
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -122,6 +123,15 @@ class Helpers(unittest.TestCase):
         script = (Path(__file__).resolve().parents[2] / "tools" / "hip" / "build_windows.bat").read_text(encoding="utf-8")
         self.assertEqual(script.count('--rocm-path=\\"'), 3)          # engine HIP, reader CXX, reader HIP
         self.assertEqual(script.count('--rocm-device-lib-path=\\"'), 3)
+
+    def test_the_windows_default_archs_cover_every_rx6000_card(self):
+        """A plain build must include gfx1032: an RX 6700 S / 6600 XT beside an RX 9000 is rejected by the engine if the
+        default list stops at gfx1031 (the user has to remember to pass STRATA_HIP_ARCHS by hand)."""
+        script = (Path(__file__).resolve().parents[2] / "tools" / "hip" / "build_windows.bat").read_text(encoding="utf-8")
+        m = re.search(r'^if not defined STRATA_HIP_ARCHS set "STRATA_HIP_ARCHS=([^"]+)"', script, re.M)
+        self.assertIsNotNone(m)
+        default = m.group(1).split(";")
+        self.assertTrue({"gfx1200", "gfx1201", "gfx1030", "gfx1031", "gfx1032"} <= set(default), default)
 
     def test_the_windows_build_prefers_the_newest_visual_studio(self):
         """VS 2019's CRT (14.29) makes TheRock's HIP runtime see no GPU; the newest VS with vcvars64.bat is the one with
