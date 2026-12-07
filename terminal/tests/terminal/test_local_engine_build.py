@@ -9,6 +9,7 @@ import json
 import os
 import stat
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -136,6 +137,28 @@ class AddBuild(UpdaterCase):
         report = doctor.inspect(cfg)
         self.assertIn("LOCAL_ENGINE_BUILD", [i["code"] for i in report["issues"]])
         self.assertTrue(any(c.get("local_build") for c in report["components"]))
+
+
+class ShapeBuild(unittest.TestCase):
+    """`add-build --shape`: a locally built q4_lite engine is installed beside the Strata engine and pinned there, so a
+    signed feed package for another card family (rx9070) does not win on a mixed RDNA2 + RDNA4 PC."""
+
+    def test_a_local_shape_engine_is_pinned_and_found(self):
+        from strata_control import shape_engine
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            build = root / "build"
+            build.mkdir()
+            (build / "strata.exe").write_bytes(b"MZ" + os.urandom(64))
+            (build / "BUILD.json").write_text(json.dumps({"backend": "hip", "source": "local", "archs": ["gfx1032", "gfx1200"]}))
+            with mock.patch.object(local_engine, "_version_of", return_value="0.9.9"):
+                added = local_engine.add_build(root / "components", build, backend="hip", shape="q4_lite")
+            package = root / "components" / "shapes" / "q4_lite" / "engine" / added["folder"]
+            manifest = json.loads((package / ec.MANIFEST).read_text())
+            self.assertEqual((manifest["id"], manifest["shape"], manifest["local"]), ("strata-q4-lite", "q4_lite", True))
+            state = json.loads((root / "components" / "shapes" / "q4_lite" / ".updates" / "state.json").read_text())
+            self.assertEqual(state["engine"]["pinned"], added["folder"])
+            self.assertEqual(shape_engine.find("q4_lite", root / "components").root.name, added["folder"])
 
 
 class BuildRecord(unittest.TestCase):
