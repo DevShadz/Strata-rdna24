@@ -199,6 +199,20 @@ strata components add-build dist\strata-windows-x64-hip
 The binary itself already accepts the list (see [Build](#build)); `add-build` makes the local engine the one in use until you
 run `strata components use newest`. The same list works in `VARIANT=rdna24 tools/packaging/build_hip_linux.sh` on Linux.
 
+**A model with its own engine (Qwen4 `q4_lite`).** That model does not run on the main engine above: it needs the shape's
+own `strata-q4-lite` engine. The release feed ships separate family packages for it (`hip-rdna2`, `hip-rx9070`), so a mixed
+PC cannot split it across both cards with those. Build the shape engine for both families with `SHAPE`:
+
+```bat
+set STRATA_HIP_ARCHS=gfx1030;gfx1031;gfx1032;gfx1200;gfx1201
+set SHAPE=q4_lite
+terminal\tools\hip\build_windows.bat
+python terminal\strata.py components add-build --shape q4_lite dist\strata-windows-x64-hip
+```
+
+`add-build --shape` installs it beside the main engine and pins it for that shape; `strata components engines` shows it.
+The model's card selection must still name both cards (`strata launch --gpu 0,1`, or Main / Helper in the app).
+
 ## Build
 
 Requirements: a working ROCm driver and runtime, HIP development headers and compiler, hipBLAS and (for tuned dense prefill)

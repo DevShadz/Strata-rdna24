@@ -27,6 +27,9 @@ rem   STRATA_VISION_HIP_ARCHS  the GPU reader's archs (default: STRATA_HIP_ARCHS
 rem   STRATA_NO_VISION     1 = skip the two picture readers (strata-vision.exe for the CPU, strata-vision-hip.exe for the GPU)
 rem   STRATA_NO_SPLIT      1 = skip the 2-GPU split engine (strata-split-2-amd.exe)
 rem   STRATA_CMAKE_EXTRA   extra cmake configure arguments (for example -DSTRATA_WINDOW_MAX_T=8)
+rem   SHAPE=q4_lite        build the engine of a model shape instead of the main (Flash-Next) engine: adds
+rem                        -DSTRATA_GEOMETRY=<shape>, checks `strata.exe --geometry`, and the stage can be installed with
+rem                        `strata components add-build --shape <shape> <stage folder>`
 setlocal EnableDelayedExpansion
 for %%I in ("%~dp0..\..\..") do set "SRC=%%~fI"
 if not defined STRATA_HIP_ARCHS set "STRATA_HIP_ARCHS=gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201;gfx1030;gfx1031;gfx1032"
@@ -84,6 +87,17 @@ rem space reaches clang++ as two arguments ("no such file or directory"). The qu
 rem such as D:\Projects_Git\strata.
 set "GGML="
 if defined STRATA_GGML_DIR set "GGML=\"-DSTRATA_GGML_DIR=%STRATA_GGML_DIR:\=/%\""
+set "SHAPE_CMAKE="
+if defined SHAPE (
+  echo %STRATA_CMAKE_EXTRA% | findstr /c:STRATA_GEOMETRY >nul 2>nul
+  if errorlevel 1 (
+    if not exist "%SRC%\engine\include\strata\core\geometries\%SHAPE%.hpp" (
+      echo no geometry header engine\include\strata\core\geometries\%SHAPE%.hpp: set STRATA_CMAKE_EXTRA=-DSTRATA_GEOMETRY_FILE=^<path^> or pick another SHAPE
+      exit /b 1
+    )
+    set "SHAPE_CMAKE=-DSTRATA_GEOMETRY=%SHAPE%"
+  )
+)
 set "BUILD_SPLIT=ON"
 if "%STRATA_NO_SPLIT%"=="1" set "BUILD_SPLIT=OFF"
 if not exist "%BUILD_DIR%\build.ninja" (
@@ -94,7 +108,7 @@ if not exist "%BUILD_DIR%\build.ninja" (
     "-DCMAKE_C_COMPILER=%ROCM_F%/lib/llvm/bin/clang.exe" "-DCMAKE_CXX_COMPILER=%ROCM_F%/lib/llvm/bin/clang++.exe" ^
     "-DCMAKE_HIP_COMPILER=%ROCM_F%/lib/llvm/bin/clang++.exe" "-DCMAKE_HIP_COMPILER_ROCM_ROOT=%ROCM_F%" ^
     "-DCMAKE_PREFIX_PATH=%ROCM_F%" "-DCMAKE_HIP_FLAGS=--rocm-path=\"%ROCM_F%\" --rocm-device-lib-path=\"%BITCODE%\"" ^
-    %GGML% %STRATA_CMAKE_EXTRA% || exit /b 1
+    %GGML% %SHAPE_CMAKE% %STRATA_CMAKE_EXTRA% || exit /b 1
 )
 if "%TESTS%"=="ON" (
   cmake --build "%BUILD_DIR%" || exit /b 1
@@ -105,6 +119,15 @@ if "%TESTS%"=="ON" (
       cmake --build "%BUILD_DIR%" --target strata-split-2 || exit /b 1
     )
   )
+)
+if defined SHAPE (
+  set "GEOM="
+  for /f "delims=" %%G in ('"%BUILD_DIR%\strata.exe" --geometry') do set "GEOM=%%G"
+  if not "!GEOM!"=="%SHAPE%" (
+    echo the engine built here says --geometry '!GEOM!', not '%SHAPE%': the header's kGeometryName must match the shape
+    exit /b 1
+  )
+  echo the engine is built for %SHAPE% (strata.exe --geometry)
 )
 set "SPLIT_ARGS="
 if exist "%BUILD_DIR%\src\split\strata-split-2.exe" (

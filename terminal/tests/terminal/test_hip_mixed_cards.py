@@ -124,6 +124,14 @@ class Helpers(unittest.TestCase):
         self.assertEqual(script.count('--rocm-path=\\"'), 3)          # engine HIP, reader CXX, reader HIP
         self.assertEqual(script.count('--rocm-device-lib-path=\\"'), 3)
 
+    def test_the_windows_build_can_make_a_combined_shape_engine(self):
+        """Qwen4 q4_lite runs on its own shape engine: with SHAPE set the HIP build must compile that geometry for the
+        same STRATA_HIP_ARCHS list (both card families) and check --geometry before the stage is installed."""
+        script = (Path(__file__).resolve().parents[2] / "tools" / "hip" / "build_windows.bat").read_text(encoding="utf-8")
+        self.assertIn("set \"SHAPE_CMAKE=-DSTRATA_GEOMETRY=%SHAPE%\"", script)
+        self.assertIn("%GGML% %SHAPE_CMAKE% %STRATA_CMAKE_EXTRA%", script)
+        self.assertIn('"%BUILD_DIR%\\strata.exe" --geometry', script)
+
     def test_the_windows_default_archs_cover_every_rx6000_card(self):
         """A plain build must include gfx1032: an RX 6700 S / 6600 XT beside an RX 9000 is rejected by the engine if the
         default list stops at gfx1031 (the user has to remember to pass STRATA_HIP_ARCHS by hand)."""
