@@ -7,6 +7,7 @@
     strata components rollback    return to the previous engine version the last update kept
     strata components engines     list the engines installed on this computer (sizes, which one is in use)
     strata components use X       switch to an installed engine (a version or folder name; `newest` follows updates again)
+    strata components add-build FOLDER [--shape NAME]   use an engine built here (a shape engine with --shape)
     strata components remove X    delete an installed engine (never the one in use)
 
 Starting and serving never come here. A process that has forbidden acquiring (STRATA_NO_ACQUIRE) is refused with exit 5.
@@ -97,6 +98,7 @@ def add_parsers(sp, components_sp) -> list:
     add_build = components_sp.add_parser("add-build", help="use an engine you built on this computer (./setup --build): added as a local, unsigned engine "
                                                            "and used from now on; `strata components use newest` goes back")
     add_build.add_argument("folder", help="the folder with the engine program you built (strata, its libraries and BUILD.json)")
+    add_build.add_argument("--shape", default="", metavar="NAME", help="make this a model shape's engine (for example q4_lite), beside the Strata engine")
     _common(add_build)
     return [update, comp_update, rollback, install_file, engines, use, remove, add_build]
 
@@ -441,17 +443,23 @@ def _add_build_command(a, ctx, machine: bool, root: Path) -> int:
     ctx.serving = updater.serving_now
     _maybe_wait(a, ctx, machine)
     try:
-        added = local_engine.add_build(root, Path(a.folder), backend=a.backend, detected=None if a.backend else ctx.hardware.get("backend"))
+        added = local_engine.add_build(root, Path(a.folder), backend=a.backend, detected=None if a.backend else ctx.hardware.get("backend"), shape=a.shape)
     except local_engine.AddBuildError as exc:
         raise updater.UpdateError(str(exc), exc.exit_code) from None
-    out = lib.use_engine(ctx, lib.QWEN, added["folder"])
+    out = {} if a.shape else lib.use_engine(ctx, lib.QWEN, added["folder"])
     if machine:
         print(json.dumps({"schema_version": 1, "ok": True, "added": added, **out}, ensure_ascii=False))
         return 0
-    print(f"Engine {added['version']} from {Path(a.folder).expanduser()} is added as a local build ({added['folder']}) and is now in use.")
-    print("It is not signed by Strata: it runs because you chose it, and Strata never picks it by itself.")
-    print("`strata components use newest` goes back to the released engines; `strata components remove "
-          f"{added['folder']}` deletes it (after switching away from it).")
+    if a.shape:
+        print(f"Engine {added['version']} from {Path(a.folder).expanduser()} is added as the local {a.shape} engine "
+              f"({added['folder']}) and is pinned for models of that shape.")
+        print("It is not signed by Strata: it runs because you chose it, and Strata never picks it by itself.")
+        print("`strata components engines` shows it; the Strata engine is not changed.")
+    else:
+        print(f"Engine {added['version']} from {Path(a.folder).expanduser()} is added as a local build ({added['folder']}) and is now in use.")
+        print("It is not signed by Strata: it runs because you chose it, and Strata never picks it by itself.")
+        print("`strata components use newest` goes back to the released engines; `strata components remove "
+              f"{added['folder']}` deletes it (after switching away from it).")
     return 0
 
 

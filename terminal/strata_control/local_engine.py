@@ -1,4 +1,4 @@
-"""`strata components add-build FOLDER` (#5114): an engine built on this computer (`./setup --build`) as an engine package of its own.
+"""`strata components add-build FOLDER` (#5114): an engine built on this computer (`./setup --build`) as an engine package of its own. With `--shape`, that package is a model shape's engine (a separate component, pinned so it is the one used).
 
 The released engines are signed packages from the feed; a PC they cannot run on (a CPU without AVX, #5114) can build its own. This turns such a
 build folder into a package beside the others: the entrypoint must run (`strata --version` within ADD_TIMEOUT_S; an engine that dies, for example
@@ -133,15 +133,28 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def add_build(root: Path, folder: Path, *, backend: str | None = None, detected: str | None = None) -> dict:
+def add_build(root: Path, folder: Path, *, backend: str | None = None, detected: str | None = None, shape: str = "") -> dict:
     """Copy the build in `folder` into the components folder `root` as a local, unsigned package; returns {"folder", "version", "backend", "archs",
-    "files", "bytes"}. Nothing is switched here (the caller chooses it with the same switch as `strata components use`). AddBuildError: refused,
-    nothing written."""
+    "files", "bytes"}. With `shape`, it becomes that model shape's engine beside the Strata engine and is pinned there (a local build is never picked
+    by itself). Nothing else is switched here. AddBuildError: refused, nothing written."""
     folder = Path(folder).expanduser().resolve()
     if not folder.is_dir():
         raise AddBuildError(f"{folder} is not a folder", 2)
     exe = _entrypoint(folder)
     build = _build_record(folder)
+    if shape:
+        from strata_control import shape_engine
+        if not shape_engine.valid(shape):
+            raise AddBuildError(f"{shape!r} is not a model shape name", 2)
+        component_id = shape_engine.component_id(shape)
+        base = Path(root)
+        shape_root = shape_engine.root(shape, base)
+        engines = shape_root / "engine"
+    else:
+        component_id = ec.COMPONENT_ID
+        base = Path(root)
+        shape_root = None
+        engines = ec.engine_dir(base)
     family = (backend or backend_of(build) or "").strip().lower()
     if not family:
         raise AddBuildError("the build does not say which kind of graphics card it is for (no BUILD.json): add --backend cuda, hip, sycl, metal or cpu", 2)
@@ -161,7 +174,6 @@ def add_build(root: Path, folder: Path, *, backend: str | None = None, detected:
     if not archs and family != "cpu":
         raise AddBuildError("the build does not say which cards it has code for (no archs in BUILD.json), and this PC's cards could not be read", 2)
     name = f"{version}-{target}-{family}{LOCAL_SUFFIX}"
-    engines = ec.engine_dir(Path(root))
     final = engines / name
     if final.exists():
         raise AddBuildError(f"a local engine {version} is already added ({final}); remove it first with `strata components remove {name}`", 2)
@@ -175,16 +187,28 @@ def add_build(root: Path, folder: Path, *, backend: str | None = None, detected:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             entries.append({"path": rel.as_posix(), "sha256": _sha256(dst), "bytes": dst.stat().st_size})
-        manifest = {"schema_version": 2, "id": ec.COMPONENT_ID, "name": ec.COMPONENT_ID, "version": version, "platform": target,
+        manifest = {"schema_version": 2, "id": component_id, "name": component_id, "version": version, "platform": target,
                     "backend": family, "archs": archs, "min_driver": {}, "build_id": "local:" + str(build.get("source") or "unknown"),
                     "min_runtime": None, "entrypoint": exe.name, "files": entries, "signature": None, "local": True,
                     "notes": "built on this computer (strata components add-build); not signed by Strata"}
+        if shape:
+            manifest["shape"] = shape
         (staging / ec.MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
-        component = ec.read_manifest(staging)
+        component = ec.read_manifest(staging, component_id)
         ec.verify(component, full=True)
         os.replace(staging, final)
+        if shape_root is not None:      # a local shape engine has no `components use` switch: pin it so `shape_engine.find` takes it
+            state = shape_root / ec.UPDATE_STATE
+            data = {}
+            try:
+                data = json.loads(state.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                pass
+            data.setdefault("engine", {})["pinned"] = name
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
-    return {"folder": name, "version": version, "backend": family, "archs": manifest["archs"], "files": len(entries),
+    return {"folder": name, "version": version, "backend": family, "shape": shape, "archs": manifest["archs"], "files": len(entries),
             "bytes": sum(e["bytes"] for e in entries), "path": str(final)}
