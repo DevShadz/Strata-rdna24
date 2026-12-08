@@ -16,6 +16,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -2147,15 +2148,29 @@ void df2_attention_variant(int v) { g_attn_variant = v; }
 // warp a row with unroll 1 (31) is 2x faster on the 256 and 640 row matrices (akp / mkp 12.1 -> 6.3 us, selector 11.1 -> 5.2); all bitwise the same results.
 static int df2_q4_auto(int rows) {
 #if defined(STRATA_USE_HIP)
-    static strata::core::PerDeviceFlag<> rdna34_dev;   // per card (#4431): RDNA3 (gfx1100..gfx1151) + RDNA4 (gfx12) Wave32 tuning
+    // Per card (#4431): 0 unknown, 1 other, 2 RDNA3/4 (31 for <=640, 26 above), 3 discrete RDNA2 (26 everywhere; RX 6700S +3..28.7%).
+    static const bool rdna2_off = [] {
+        const char* o = std::getenv("STRATA_GFX103_DEFAULTS");
+        return o != nullptr && o[0] == '0';
+    }();
+    static std::atomic<int> arch_kind[64];
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) (void) cudaGetLastError();
-    const bool rdna34 = rdna34_dev.get(dev, [](int d) {
-        cudaDeviceProp p;
-        return cudaGetDeviceProperties(&p, d) == cudaSuccess &&
-               (strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) || strata::kernels::gfx_arch_is_gfx11_wmma(p.gcnArchName));
-    });
-    if (rdna34) return rows <= 640 ? 31 : 26;
+    int kind = (dev >= 0 && dev < 64) ? arch_kind[dev].load(std::memory_order_acquire) : 1;
+    if (kind == 0) {
+        cudaDeviceProp p{};
+        kind = 1;
+        if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
+            if (strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) || strata::kernels::gfx_arch_is_gfx11_wmma(p.gcnArchName)) {
+                kind = 2;
+            } else if (!rdna2_off && strata::kernels::gfx_arch_is_discrete_rdna2(p.gcnArchName)) {
+                kind = 3;
+            }
+        }
+        arch_kind[dev].store(kind, std::memory_order_release);
+    }
+    if (kind == 2) return rows <= 640 ? 31 : 26;
+    if (kind == 3) return 26;
 #elif !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
     int dev = 0;
     if (df2_current_dev(dev) && df2_dev_is_sm120(dev)) {

@@ -52,7 +52,7 @@ int main() {
     apply_arch_defaults("gfx1201", false);
     CHECK(std::string(std::getenv("STRATA_HEAD_MIX_MULTI")) == "0");
     unset("STRATA_HEAD_MIX_MULTI");
-    apply_arch_defaults("gfx1030", false);
+    apply_arch_defaults("gfx906", false);   // gfx11 and discrete gfx103x set HEAD_MIX_MULTI in their own tables
     CHECK(std::getenv("STRATA_HEAD_MIX_MULTI") == nullptr);
     put("STRATA_GFX12_DEFAULTS", "0");
     apply_arch_defaults("gfx1201", false);

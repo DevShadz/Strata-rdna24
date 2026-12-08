@@ -1609,12 +1609,19 @@ bool multi_block_head_ops() {
     }();
     if (env == 0) return false;
 #if defined(__HIPCC__)
-    static int arch[64] = {};   // 0 unknown, 1 gfx12 (RDNA4: the only HIP target #3264 was run on), 2 other
+    static const bool rdna2_off = [] {
+        const char* o = std::getenv("STRATA_GFX103_DEFAULTS");
+        return o != nullptr && o[0] == '0';
+    }();
+    static int arch[64] = {};   // 0 unknown, 1 gfx12 / discrete RDNA2, 2 other
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
     if (arch[dev] == 0) {
         cudaDeviceProp p{};
-        arch[dev] = (cudaGetDeviceProperties(&p, dev) == cudaSuccess && strata::kernels::gfx_arch_is_gfx12(p.gcnArchName)) ? 1 : 2;
+        const bool ok = cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
+                        (strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) ||
+                         (!rdna2_off && strata::kernels::gfx_arch_is_discrete_rdna2(p.gcnArchName)));
+        arch[dev] = ok ? 1 : 2;
     }
     return arch[dev] == 1;
 #else
@@ -1633,12 +1640,19 @@ bool argmax_rows_wanted() {
     }();
     if (env >= 0) return env != 0 && multi_block_head_ops();
 #if defined(__HIPCC__)
-    static int arch[64] = {};   // 0 unknown, 1 gfx12 (RDNA4), 2 other
+    static const bool rdna2_off = [] {
+        const char* o = std::getenv("STRATA_GFX103_DEFAULTS");
+        return o != nullptr && o[0] == '0';
+    }();
+    static int arch[64] = {};   // 0 unknown, 1 gfx12 / discrete RDNA2, 2 other
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
     if (arch[dev] == 0) {
         cudaDeviceProp p{};
-        arch[dev] = (cudaGetDeviceProperties(&p, dev) == cudaSuccess && strata::kernels::gfx_arch_is_gfx12(p.gcnArchName)) ? 1 : 2;
+        const bool ok = cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
+                        (strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) ||
+                         (!rdna2_off && strata::kernels::gfx_arch_is_discrete_rdna2(p.gcnArchName)));
+        arch[dev] = ok ? 1 : 2;
     }
     return arch[dev] == 1 && multi_block_head_ops();
 #else

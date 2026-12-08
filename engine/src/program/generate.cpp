@@ -4603,21 +4603,28 @@ int main(int argc, char** argv) {
                 strata::core::apply_gdn_chunked_default(true, all_gfx12);
 #endif
             }
-            if (strata::core::apply_arch_defaults(ad.gcnArchName, all_igpu, o.batch, kMmqBuilt).empty()) {
-                // Mixed-arch HIP rig (e.g. RDNA2 device 0 + RDNA4 device 1): if device 0 has no defaults, still apply
-                // RDNA4 defaults when a discrete gfx12 GPU is visible so the RDNA4 stage keeps its optimizations.
+            bool any_discrete_gfx12 = !all_igpu && strata::kernels::gfx_arch_is_gfx12_wmma(ad.gcnArchName);
+            cudaDeviceProp first_gfx12_prop{};
+            if (!any_discrete_gfx12) {
                 int nd_mix = 0;
                 if (cudaGetDeviceCount(&nd_mix) == cudaSuccess) {
                     for (int d = 1; d < nd_mix && d < 64; ++d) {
                         cudaDeviceProp od{};
                         if (cudaGetDeviceProperties(&od, d) == cudaSuccess && !od.integrated &&
                             strata::kernels::gfx_arch_is_gfx12_wmma(od.gcnArchName)) {
-                            strata::core::apply_arch_defaults(od.gcnArchName, false, o.batch, kMmqBuilt);
+                            any_discrete_gfx12 = true;
+                            first_gfx12_prop = od;
                             break;
                         }
                     }
                     (void) cudaGetLastError();
                 }
+            }
+            if (strata::core::apply_arch_defaults(ad.gcnArchName, all_igpu, o.batch, kMmqBuilt, any_discrete_gfx12).empty() &&
+                any_discrete_gfx12 && !strata::kernels::gfx_arch_is_gfx12_wmma(ad.gcnArchName)) {
+                // Mixed-arch HIP rig (e.g. RDNA2 device 0 + RDNA4 device 1): also apply RDNA4 defaults when a
+                // discrete gfx12 GPU is visible so the RDNA4 stage keeps its optimizations.
+                strata::core::apply_arch_defaults(first_gfx12_prop.gcnArchName, false, o.batch, kMmqBuilt, true);
             }
 #if defined(_WIN32)
             const bool win_host = true;
@@ -7605,6 +7612,17 @@ int main(int argc, char** argv) {
                    (i == 0 ? 0 : (int64_t) carve_bytes(lb, le));
         };
         std::vector<double> layer_ms((size_t) ns);
+        std::vector<std::string> arch_names((size_t) ns);
+#if defined(STRATA_USE_HIP)
+        for (int i = 0; i < ns; ++i) {
+            const int dev = i == 0 ? 0 : stages[(size_t) i - 1]->dev;
+            cudaDeviceProp ap{};
+            if (cudaGetDeviceProperties(&ap, dev) == cudaSuccess) arch_names[(size_t) i] = ap.gcnArchName;
+        }
+        (void) cudaGetLastError();
+#endif
+        const std::vector<double> arch_scale = strata::program::split_rules::hip_arch_speed_factors(arch_names);
+        const char* sc_env = std::getenv("STRATA_SPLIT_SPEED_SCALE");
         for (int i = 0; i < ns; ++i) {
             const int dev = i == 0 ? 0 : stages[(size_t) i - 1]->dev;
             cap[(size_t) i] = stage_room(i == 0 ? -1 : dev, i > 0, (mtp_first || df2_first) ? i == 0 : i + 1 == ns, true);
@@ -7614,16 +7632,22 @@ int main(int argc, char** argv) {
             cudaGetLastError();
             double speed = std::max(1.0, (double) sms * (double) khz / 1e6);   // SMs x GHz
             // STRATA_SPLIT_SPEED_SCALE="1,0.55": each stage's speed times this factor (a test seam: an unequal pair, e.g. the
-            // 4060 Ti + 3060 of #2644, on two equal cards); unset = nothing changes.
-            if (const char* sc = std::getenv("STRATA_SPLIT_SPEED_SCALE"); sc != nullptr && *sc) {
-                const char* p = sc;
+            // 4060 Ti + 3060 of #2644, on two equal cards); unset = applies mixed-gen HIP tier scaling when applicable.
+            if (sc_env != nullptr && *sc_env) {
+                const char* p = sc_env;
                 for (int k = 0; k < i && p != nullptr; ++k) { p = std::strchr(p, ','); if (p) ++p; }
                 const double f = p != nullptr ? std::atof(p) : 0.0;
                 if (f > 0.0) speed = std::max(1.0, speed * f);
+            } else if (arch_scale[(size_t) i] != 1.0) {
+                speed = std::max(1.0, speed * arch_scale[(size_t) i]);
             }
             layer_ms[(size_t) i] = 0.33 * (84.0 * 2.617) / speed;
-            std::fprintf(stderr, "strata generate: layer split auto: CUDA%d %d SMs at %.2f GHz -> %.2f ms per layer, "
-                                 "%.2f GiB free before its session carve\n", dev, sms, khz / 1e6, layer_ms[(size_t) i],
+            std::fprintf(stderr, "strata generate: layer split auto: CUDA%d %d SMs at %.2f GHz%s -> %.2f ms per layer, "
+                                 "%.2f GiB free before its session carve\n", dev, sms, khz / 1e6,
+                         (!(sc_env != nullptr && *sc_env) && arch_scale[(size_t) i] != 1.0)
+                             ? (" (mixed-arch scale x" + std::to_string(arch_scale[(size_t) i]).substr(0, 4) + ")").c_str()
+                             : "",
+                         layer_ms[(size_t) i],
                          (double) cap[(size_t) i] / 1073741824.0);
         }
         // The per-stage link, measured here (the stage-setup probes are skipped when --pcie-frac is given, and the

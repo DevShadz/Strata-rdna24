@@ -271,6 +271,24 @@ int main() {
                     fewer_cards(27.0, {17.5}, kFewerCardsPct), fewer_cards(30.0, {24.0, 21.0, 26.0}, kFewerCardsPct),
                     fewer_cards(45.0, {41.0, 38.0, 35.0, 33.0, 31.0, 30.0, 29.5, 31.0, 36.0}, kFewerCardsPct));
     }
+    // Mixed-generation HIP speed factors: symmetric / CUDA stay 1.0, mixed RDNA4 + RDNA2 scales slower gen down
+    {
+        const auto s_same12 = hip_arch_speed_factors({"gfx1200", "gfx1201"});
+        CHECK(s_same12.size() == 2 && s_same12[0] == 1.0 && s_same12[1] == 1.0);
+        const auto s_same103 = hip_arch_speed_factors({"gfx1030", "gfx1032:xnack-"});
+        CHECK(s_same103.size() == 2 && s_same103[0] == 1.0 && s_same103[1] == 1.0);
+        const auto s_cuda = hip_arch_speed_factors({"", ""});
+        CHECK(s_cuda.size() == 2 && s_cuda[0] == 1.0 && s_cuda[1] == 1.0);
+        const auto s_single = hip_arch_speed_factors({"gfx1200"});
+        CHECK(s_single.size() == 1 && s_single[0] == 1.0);
+
+        const auto s_mix42 = hip_arch_speed_factors({"gfx1200", "gfx1032"});
+        CHECK(s_mix42[0] == 1.0 && s_mix42[1] > 0.55 && s_mix42[1] < 0.56);
+        const auto s_mix24 = hip_arch_speed_factors({"gfx1032", "gfx1200"});
+        CHECK(s_mix24[1] == 1.0 && s_mix24[0] > 0.55 && s_mix24[0] < 0.56);
+        const auto s_mix32 = hip_arch_speed_factors({"gfx1100", "gfx1032"});
+        CHECK(s_mix32[0] == 1.0 && s_mix32[1] > 0.76 && s_mix32[1] < 0.78);
+    }
     if (failed == 0) std::printf("split_rules_test: ok\n");
     return failed ? 1 : 0;
 }

@@ -6,7 +6,10 @@
 // only falls back to the unrestricted best when no such placement can start the prompt path.
 #pragma once
 
+#include "strata/kernels/gfx_arch.hpp"
+
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -274,6 +277,41 @@ inline std::string fewer_cards_advice(const std::string& gone, const std::string
     how += ". In the Terminal set the card(s) named above as left out to Off in the card roles (`strata launch --gpu-roles`, docs/MULTI_GPU.md). "
            "The CUDA numbers follow the card order of this start. STRATA_SPLIT_FEWER_PCT=0 turns this line off.";
     return std::string(head) + how;
+}
+
+/// Relative compute throughput tier weight for mixed-generation AMD HIP layer splitting.
+/// Non-HIP / unknown names return 0.0 so mixed tiers only activate when every stage is classified.
+inline double hip_arch_tier_weight(const char* gcn) {
+    if (gcn == nullptr || gcn[0] == '\0') return 0.0;
+    if (strata::kernels::gfx_arch_is_gfx12(gcn)) return 1.8;
+    if (strata::kernels::gfx_arch_is_gfx11_wmma(gcn) || strata::kernels::gfx_arch_is(gcn, "gfx1152") ||
+        strata::kernels::gfx_arch_is(gcn, "gfx1153"))
+        return 1.3;
+    if (strata::kernels::gfx_arch_is_discrete_rdna2(gcn) || strata::kernels::gfx_arch_is(gcn, "gfx1034") ||
+        strata::kernels::gfx_arch_is(gcn, "gfx1035") || strata::kernels::gfx_arch_is(gcn, "gfx1036"))
+        return 1.0;
+    if (strata::kernels::gfx_arch_is(gcn, "gfx1010") || strata::kernels::gfx_arch_is(gcn, "gfx1011") ||
+        strata::kernels::gfx_arch_is(gcn, "gfx1012"))
+        return 0.75;
+    return 0.0;
+}
+
+/// Per-stage relative throughput multipliers for mixed-generation AMD rigs (normalized to 1.0 on the fastest tier).
+/// Symmetric rigs (all same tier) and unclassified/CUDA rigs return all 1.0 so existing placements stay untouched.
+inline std::vector<double> hip_arch_speed_factors(const std::vector<std::string>& gcn_archs) {
+    std::vector<double> out(gcn_archs.size(), 1.0);
+    if (gcn_archs.size() < 2) return out;
+    double lo = 1e9, hi = 0.0;
+    std::vector<double> w(gcn_archs.size(), 0.0);
+    for (size_t i = 0; i < gcn_archs.size(); ++i) {
+        w[i] = hip_arch_tier_weight(gcn_archs[i].c_str());
+        if (w[i] <= 0.0) return out;
+        if (w[i] < lo) lo = w[i];
+        if (w[i] > hi) hi = w[i];
+    }
+    if (std::fabs(hi - lo) < 1e-6) return out;
+    for (size_t i = 0; i < gcn_archs.size(); ++i) out[i] = w[i] / hi;
+    return out;
 }
 
 }  // namespace strata::program::split_rules

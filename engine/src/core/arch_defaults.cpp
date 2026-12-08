@@ -2,6 +2,7 @@
 #include "strata/core/arch_defaults.hpp"
 #include "strata/core/defaults_026.hpp"
 #include "strata/core/amd_community.hpp"
+#include "strata/core/gfx103_extra.hpp"
 #include "strata/core/gfx11_extra.hpp"
 #include "strata/core/gfx12_extra.hpp"
 #include "strata/core/halo_q4.hpp"
@@ -310,7 +311,7 @@ std::vector<std::pair<std::string, std::string>> launch_default_env(const char* 
     return t;
 }
 
-std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrated, int batch_slots, bool mmq_built) {
+std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrated, int batch_slots, bool mmq_built, bool mixed_with_gfx12) {
     std::vector<std::string> set;
     // the community-made gfx1010 / gfx1030 changes (amd_community.hpp): one line, and only on those two cards
     if (const std::string note = strata::amd_community::startup_line(gcn_arch); !note.empty())
@@ -320,13 +321,29 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
         set_default(kv);
         set.push_back(kv.first);
     }
-    {   // discrete RDNA3 (gfx1100 / gfx1101 / gfx1102, gfx11_extra.hpp); kept apart from the returned list like gfx12_extra.hpp
+    {   // discrete RDNA2 (gfx1030 / gfx1031 / gfx1032, gfx103_extra.hpp) & discrete RDNA3 (gfx1100 / gfx1101 / gfx1102, gfx11_extra.hpp);
+        // kept apart from the returned list like gfx12_extra.hpp
 #if defined(_WIN32)
         const bool win11 = true;
 #else
         const bool win11 = false;
 #endif
         if (!integrated) {
+            std::vector<std::string> ex103;
+            for (const auto& kv : gfx103_discrete_exact_env(gcn_arch, win11, mixed_with_gfx12)) {
+                if (std::getenv(kv.first.c_str()) != nullptr) continue;
+                set_default(kv);
+                ex103.push_back(kv.first);
+            }
+            if (!ex103.empty()) {
+                std::fprintf(stderr, "strata: gfx103x (RDNA2): %zu exact speed switches on by default (STRATA_GFX103_DEFAULTS=0 turns them off; a switch you set is kept): ",
+                             ex103.size());
+                for (size_t i = 0; i < ex103.size(); ++i) {
+                    const char* nm = std::strncmp(ex103[i].c_str(), "STRATA_", 7) == 0 ? ex103[i].c_str() + 7 : ex103[i].c_str();
+                    std::fprintf(stderr, "%s%s", i ? " " : "", nm);
+                }
+                std::fprintf(stderr, "\n");
+            }
             std::vector<std::string> ex11;
             for (const auto& kv : gfx11_discrete_exact_env(gcn_arch, win11)) {
                 if (std::getenv(kv.first.c_str()) != nullptr) continue;

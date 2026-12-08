@@ -194,6 +194,16 @@ int main() {
         CHECK(i8_tile_volta(3, 508, false) == 3);
         CHECK(i8_tile_volta(2, 40, true) == 2);
     }
+    // Discrete RDNA2 (gfx1030/gfx1031/gfx1032) tile promotion: 2/3 -> 4 at avg >= 24 when tile 4 fits LDS
+    {
+        CHECK(i8_tile_rdna2(2, "gfx1032", 16, true) == 2);
+        CHECK(i8_tile_rdna2(2, "gfx1032", 24, true) == 4);
+        CHECK(i8_tile_rdna2(3, "gfx1031:sramecc-:xnack-", 32, true) == 4);
+        CHECK(i8_tile_rdna2(2, "gfx1030", 32, false) == 2);
+        CHECK(i8_tile_rdna2(8, "gfx1032", 128, true) == 8);
+        CHECK(i8_tile_rdna2(2, "gfx1200", 32, true) == 2);
+        CHECK(i8_tile_rdna2(2, nullptr, 32, true) == 2);
+    }
     if (failed) {
         std::fprintf(stderr, "i8_expert_rule_test: %d check(s) failed\n", failed);
         return 1;

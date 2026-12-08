@@ -257,12 +257,18 @@ inline bool g_qfuse_hc() {
         return v != nullptr ? (std::atoi(v) != 0 ? 1 : 0) : -1;
     }();
     if (forced >= 0) return forced == 1;
-    static strata::core::PerDeviceFlag<> gfx12_dev;   // per card (#4431): a gfx11 + gfx12 split must not share the first card's answer
+    static const bool rdna2_off = [] {
+        const char* o = std::getenv("STRATA_GFX103_DEFAULTS");
+        return o != nullptr && o[0] == '0';
+    }();
+    static strata::core::PerDeviceFlag<> gfx12_dev;   // per card (#4431): a mixed split must not share the first card's answer
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) { (void) cudaGetLastError(); return false; }
     return gfx12_dev.get(dev, [](int d) {
         cudaDeviceProp p;
-        return cudaGetDeviceProperties(&p, d) == cudaSuccess && strata::kernels::gfx_arch_is_gfx12(p.gcnArchName);
+        return cudaGetDeviceProperties(&p, d) == cudaSuccess &&
+               (strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) ||
+                (!rdna2_off && strata::kernels::gfx_arch_is_discrete_rdna2(p.gcnArchName)));
     });
 #else
     return false;
@@ -534,12 +540,19 @@ bool fuse_wait_on() {
         return v != nullptr ? (std::atoi(v) != 0 ? 1 : 0) : -1;
     }();
     if (env >= 0) return env != 0;
+    static const bool rdna2_off = [] {
+        const char* o = std::getenv("STRATA_GFX103_DEFAULTS");
+        return o != nullptr && o[0] == '0';
+    }();
     static int per_dev[64];   // 0 unknown, 1 no, 2 yes
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
     if (!per_dev[dev]) {
         cudaDeviceProp p;
-        per_dev[dev] = cudaGetDeviceProperties(&p, dev) == cudaSuccess && strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) ? 2 : 1;
+        const bool ok = cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
+                        (strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) ||
+                         (!rdna2_off && strata::kernels::gfx_arch_is_discrete_rdna2(p.gcnArchName)));
+        per_dev[dev] = ok ? 2 : 1;
     }
     return per_dev[dev] == 2;
 #else
@@ -576,12 +589,19 @@ bool fuse_hits_on() {
 #if defined(STRATA_USE_HIP)
     static const int env = [] { const char* v = std::getenv("STRATA_FUSE_HITS"); return v != nullptr ? (std::atoi(v) != 0 ? 1 : 0) : -1; }();
     if (env >= 0) return env != 0;
+    static const bool rdna2_off = [] {
+        const char* o = std::getenv("STRATA_GFX103_DEFAULTS");
+        return o != nullptr && o[0] == '0';
+    }();
     static int per_dev[64];   // 0 unknown, 1 no, 2 yes
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
     if (!per_dev[dev]) {
         cudaDeviceProp p;
-        per_dev[dev] = cudaGetDeviceProperties(&p, dev) == cudaSuccess && strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) ? 2 : 1;
+        const bool ok = cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
+                        (strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) ||
+                         (!rdna2_off && strata::kernels::gfx_arch_is_discrete_rdna2(p.gcnArchName)));
+        per_dev[dev] = ok ? 2 : 1;
     }
     return per_dev[dev] == 2;
 #else

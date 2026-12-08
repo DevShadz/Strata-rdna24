@@ -723,6 +723,7 @@ bool hip_exp8_auto_enabled(int dev) {
         const char* v11 = std::getenv("STRATA_GFX11_EXP8");
         const char* v12 = std::getenv("STRATA_GFX12_EXP8");
         const char* off11 = std::getenv("STRATA_GFX11_DEFAULTS");
+        const char* off103 = std::getenv("STRATA_GFX103_DEFAULTS");
         const char* v1030 = std::getenv("STRATA_GFX1030_EXP8");
 
         hipDeviceProp_t prop{};
@@ -737,6 +738,12 @@ bool hip_exp8_auto_enabled(int dev) {
                 } else if (gcn_is_gfx11_wmma(prop.gcnArchName)) {
                     yes = !(v1151 != nullptr && v1151[0] == '0') && !(v11 != nullptr && v11[0] == '0') &&
                           !(off11 != nullptr && off11[0] == '0');
+                } else if (gcn_is(prop.gcnArchName, "gfx1030") || gcn_is(prop.gcnArchName, "gfx1031") ||
+                           gcn_is(prop.gcnArchName, "gfx1032")) {
+                    // Measured on RX 6700S (gfx1032): 1.33x-2.05x faster on K-quant & IQ decode pairs at T=2..4; parity verified.
+                    if (v1030 != nullptr && v1030[0] != '\0') yes = v1030[0] != '0';
+                    else if (v_all != nullptr && v_all[0] == '1') yes = true;
+                    else yes = !(off103 != nullptr && off103[0] == '0');
                 } else if (gcn_is_rdna2(prop.gcnArchName)) {
                     yes = (v1030 != nullptr && v1030[0] == '1') || (v_all != nullptr && v_all[0] == '1');
                 }

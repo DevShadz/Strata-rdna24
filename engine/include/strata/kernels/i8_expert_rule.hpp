@@ -125,6 +125,14 @@ inline bool i8_volta_rule_on(int state) { return state != 0; }
 // (the staged per-layer path), the FP16 path from it up, as the build with MMQ does.  A value the user set wins at every size (STRATA_EXPERT_I8=1 keeps the int8 kernels, =0 turns
 // them off); every other card class has no such limit.
 
+/// Discrete RDNA2 (gfx1030 / gfx1031 / gfx1032, 64 KiB LDS/CU): tiles 2, 3 and 4 all exceed 32 KiB LDS so all
+/// run at 1 workgroup/CU.  From avg >= 24 entries/expert (e.g. T=1024 on Qwen3.6), promoting tile 2/3 -> 4 gives 2x
+/// weight reuse with zero occupancy loss (~9-10% faster on RX 6700S gfx1032, bitwise identical).
+inline int i8_tile_rdna2(int tm, const char* gcn, int64_t avg, bool smem4_ok) {
+    if (gfx_arch_is_gfx103x_i8(gcn) && tm >= 2 && tm < 4 && avg >= 24 && smem4_ok) return 4;
+    return tm;
+}
+
 /// May the int8 default (switch NOT set, build without MMQ) take a chunk of `chunk_tokens` tokens on this device?  `raw_state` = i8_switch_parse(getenv): a set value (0 or 1) is
 /// not this rule's to decide (true); a build with MMQ, or a card that is not the P100 (`sm60`), has no limit (true); otherwise the chunk must be under `limit`.
 inline bool i8_chunk_default_allows(int raw_state, bool mmq_free, bool sm60, int64_t chunk_tokens, int64_t limit) {

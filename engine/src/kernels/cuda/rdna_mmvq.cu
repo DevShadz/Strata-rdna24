@@ -397,14 +397,15 @@ __global__ void __launch_bounds__(256) rdna_q80_dpp_kernel(const Q80* __restrict
     }
 }
 
-bool arch_is_rdna3_or_4() {
+bool arch_is_rdna234() {
     static int ok[64] = {};
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
     if (ok[dev] == 0) {
         cudaDeviceProp p{};
         ok[dev] = (cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
-                   (gfx_arch_is_gfx11_wmma(p.gcnArchName) || gfx_arch_is_gfx12(p.gcnArchName))) ? 2 : 1;
+                   (gfx_arch_is_discrete_rdna2(p.gcnArchName) || gfx_arch_is_gfx11_wmma(p.gcnArchName) ||
+                    gfx_arch_is_gfx12(p.gcnArchName))) ? 2 : 1;
     }
     return ok[dev] == 2;
 }
@@ -420,6 +421,17 @@ bool arch_is_gfx11_wmma() {
     return ok[dev] == 2;
 }
 
+bool arch_is_gfx12_wmma() {
+    static int ok[64] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
+    if (ok[dev] == 0) {
+        cudaDeviceProp p{};
+        ok[dev] = (cudaGetDeviceProperties(&p, dev) == cudaSuccess && gfx_arch_is_gfx12_wmma(p.gcnArchName)) ? 2 : 1;
+    }
+    return ok[dev] == 2;
+}
+
 }  // namespace
 
 bool rdna_q6k_enabled() {
@@ -430,7 +442,7 @@ bool rdna_q6k_enabled() {
     }();
     if (env == 0) return false;
     if (env == 1) return true;
-    if (env == 2) return arch_is_rdna3_or_4();
+    if (env == 2) return arch_is_rdna234();
     return strata::core::rdna23_active() && !strata::core::rdna23_exact();
 }
 
@@ -524,7 +536,8 @@ bool rdna_q80_wmma_mmvq(const void* w, const void* xq, float* y, int n_in, int n
     }();
     if (wmma_dec_off) return false;
     if (ncols < 8 || ncols > 16 || (n_in % 32) != 0 || n_out < 64) return false;
-    if (!arch_is_gfx11_wmma()) {
+    if (!arch_is_gfx11_wmma() && !arch_is_gfx12_wmma()) return false;
+    if (arch_is_gfx12_wmma()) {
         return strata::kernels::hip_unsloth::hip_unsloth_wmma_q80_mmvq(w, xq, y, n_in, n_out, ncols, stream);
     }
     const unsigned blocks = (unsigned) ((n_out + 63) / 64);

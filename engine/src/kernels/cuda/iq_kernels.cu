@@ -7452,6 +7452,16 @@ void native_expert_i8(const NativeExpertLayout& L, const unsigned long long* grp
     } else {
         tm = stock_tile;
     }
+    if (!tm_set) {
+        static const bool rdna2_off = [] {
+            const char* o = std::getenv("STRATA_GFX103_DEFAULTS");
+            return o != nullptr && o[0] == '0';
+        }();
+        if (!rdna2_off) {
+            const bool smem4_ok = i8_smem_bytes(L.gu_type, L.d_type, 4, gg) <= smem_limit;
+            tm = strata::kernels::i8_tile_rdna2(tm, i8_device_gcn(), avg, smem4_ok);
+        }
+    }
     const int bm = tm == 8 ? 128 : tm == 5 ? 64 : 16 * tm;
     i8_tiles_kernel<<<1, 256, 0, s>>>(grp_start, n_groups, bm, tile_off);
     I8Args a{grp_ptr, grp_start, n_groups, tile_off, ent_tok, ent_dst, (const block_q8_1*) x_q8_1, hq, out, L,
@@ -7704,29 +7714,43 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     }
     // stream B: UD-Q4_K_XL's Q4_K / Q5_K gate/up and Q5_1 / Q8_0 down (see S27 above)
     // MODEL-UPDATE: on by default on gfx12 (every output the old kernels' bits; R9700, UD-Q4_K_XL decode, 5 interleaved
-    // pairs: story +1.2% 5/5, code +0.8% 5/5, after 6K +0.2% 4/5) and, since round 0215, on Windows gfx1151 (below);
-    // STRATA_EXPERT_V2K=0 turns it off, =1 turns it on elsewhere (not measured on other cards)
-    static const bool v2k = [] {
+    // pairs: story +1.2% 5/5, code +0.8% 5/5, after 6K +0.2% 4/5), Windows gfx1151, and discrete RDNA2 (RX 6700S
+    // gfx1032: +26..76% on K-quant decode experts at T=2..4, bitwise identical); STRATA_EXPERT_V2K=0 turns it off.
+    static const int v2k_env = [] {
         const char* v = std::getenv("STRATA_EXPERT_V2K");
-        if (v != nullptr && v[0] != '\0') return v[0] == '1';
-#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
-        int dev = 0;
-        cudaDeviceProp p;
-        const bool ok = cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess;
-        const bool g12 = ok && strata::kernels::gfx_arch_is_gfx12(p.gcnArchName);
-#if defined(_WIN32)
-        // round 0215 (Strix Halo, Windows gfx1151, UD-Q4_K_XL, DFlash2 serve, 16 request pairs): window time -4.0 % (16 of 16 pairs faster,
-        // mean x1.040, range x1.020-1.056, the same window and token count in every pair); STRATA_EXPERT_V2K=0 turns it off
-        const bool strix = ok && strata::kernels::gfx_arch_is_gfx1151(p.gcnArchName);
-#else
-        const bool strix = false;
-#endif
-        (void) cudaGetLastError();
-        return g12 || strix;
-#else
-        return false;
-#endif
+        return (v != nullptr && v[0] != '\0') ? (v[0] == '1' ? 1 : 0) : -1;
     }();
+    bool v2k = (v2k_env == 1);
+    if (v2k_env < 0) {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+        static const bool rdna2_off = [] {
+            const char* o = std::getenv("STRATA_GFX103_DEFAULTS");
+            return o != nullptr && o[0] == '0';
+        }();
+        static int v2k_dev[64] = {};   // per card: 0 unknown, 1 no, 2 yes
+        int dev = 0;
+        if (cudaGetDevice(&dev) == cudaSuccess && dev >= 0 && dev < 64) {
+            if (v2k_dev[dev] == 0) {
+                cudaDeviceProp p{};
+                bool yes = false;
+                if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
+                    const bool g12 = strata::kernels::gfx_arch_is_gfx12(p.gcnArchName);
+                    const bool r2 = !rdna2_off && strata::kernels::gfx_arch_is_discrete_rdna2(p.gcnArchName);
+#if defined(_WIN32)
+                    const bool strix = strata::kernels::gfx_arch_is_gfx1151(p.gcnArchName);
+#else
+                    const bool strix = false;
+#endif
+                    yes = g12 || strix || r2;
+                }
+                v2k_dev[dev] = yes ? 2 : 1;
+            }
+            v2k = (v2k_dev[dev] == 2);
+        } else {
+            (void) cudaGetLastError();
+        }
+#endif
+    }
     // Qwen3.6-35B-A3B / Qwen4-35B-A3B (n_embd 2048, n_ff 512, Q4_K / Q5_K gate+up, Q5_K down): under STRATA_HALO_Q4=1 fast mode,
     // prefer 2-kernel fused EXP_MODE=8 + sub16 down over 3-kernel v2k unless STRATA_EXPERT_V2K=1 was set explicitly.
     const bool halo_skip_v2k = strata::core::halo_q4_fast() && std::getenv("STRATA_EXPERT_V2K") == nullptr;

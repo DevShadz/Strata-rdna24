@@ -1421,6 +1421,10 @@ struct PeerPrefill {
     void *Xq_g = nullptr, *Hq_g = nullptr;
     void* fr_xq = nullptr;                // OWN-I8: peer's per-token q8_1 activations (T_max * (N/32) * 36)
     uint8_t* i8_rec = nullptr;            // OWN-I8: device launch record (i8grp::kRecBytes)
+    void* help_fr_xq = nullptr;           // OWN-I8 helper-owned activation buffer when h.fr_xq is absent/smaller
+    size_t help_fr_xq_bytes = 0;
+    void* help_i8_scr = nullptr;          // OWN-I8 helper-owned scratch when h.GU is fused-sized
+    size_t help_i8_scr_bytes = 0;
     float *GU_g = nullptr, *H_g = nullptr, *Dm_b[2] = {};
     cudaEvent_t ev_dm[2] = {};
     bool dm_live[2] = {};
@@ -1496,6 +1500,8 @@ struct PeerPrefill {
         if (s) cudaStreamSynchronize(s);
         ctx.reset();
         up_ring.release();
+        if (help_fr_xq) cudaFree(help_fr_xq);
+        if (help_i8_scr) cudaFree(help_i8_scr);
         for (void* p : owned) cudaFree(p);
         if (ev_done) cudaEventDestroy(ev_done);
         if (s_out) cudaStreamSynchronize(s_out);
@@ -3420,14 +3426,27 @@ void peer_had_signs(PeerPrefill& P) {
 }
 }  // namespace
 
+namespace {
+bool peer_layer_i8_ok(int64_t l);
+}  // namespace
+
 bool Prefill::set_stage_helper(Prefill* helper, std::string& err) {
     Impl& m = *impl_;
     m.help_pp.reset();
     if (helper == nullptr || helper == this || !split_help_env()) return true;
     const Impl& h = *helper->impl_;
-    if (m.device < 0 || h.device < 0 || h.device == m.device || !mmq_plan().any) return true;
 #if defined(STRATA_PF_OWN_ONLY)
-    return true;   // (P4-SPLIT: the helper stage computes on MMQ only)
+    if (m.device < 0 || h.device < 0 || h.device == m.device) return true;
+    bool any_help_i8 = false;
+    {
+        const core::OnDevice on_h(h.device);
+        for (int64_t l = stage_lb_; l < stage_le_; ++l) {
+            if (peer_layer_i8_ok(l)) { any_help_i8 = true; break; }
+        }
+    }
+    if (!any_help_i8) return true;
+#else
+    if (m.device < 0 || h.device < 0 || h.device == m.device || !mmq_plan().any) return true;
 #endif
     auto pp = std::make_unique<PeerPrefill>();
     pp->peer = nullptr;   // stream-only: it holds no experts, it streams a share of this stage's
@@ -3447,6 +3466,14 @@ bool Prefill::set_stage_helper(Prefill* helper, std::string& err) {
          cudaStreamCreateWithFlags(&pp->s_out, cudaStreamNonBlocking) == cudaSuccess &&
          cudaStreamCreateWithFlags(&pp->s_cp, cudaStreamNonBlocking) == cudaSuccess &&
          cudaEventCreateWithFlags(&pp->ev_done, cudaEventDisableTiming) == cudaSuccess;
+#if defined(STRATA_PF_OWN_ONLY)
+    if (ok) {
+        if (cudaMalloc((void**) &pp->i8_rec, strata::prefill::i8grp::kRecBytes) == cudaSuccess)
+            pp->owned.push_back(pp->i8_rec);
+        else
+            ok = false;
+    }
+#endif
     for (int i = 0; ok && i < PeerPrefill::kGrpEv; ++i)
         ok = cudaEventCreateWithFlags(&pp->ev_grp[i], cudaEventDisableTiming) == cudaSuccess;
     for (int b = 0; ok && b < 2; ++b) ok = cudaEventCreateWithFlags(&pp->ev_dm[b], cudaEventDisableTiming) == cudaSuccess;
@@ -3472,16 +3499,31 @@ bool Prefill::bind_stage_helper(int64_t T) {
     const double frac = split_help_frac(T);
     if (frac <= 0.0 || T < stream_all_min() || m.src == nullptr || m.ring <= STAGE || fused_ring()) return false;
     const strata::kernels::cpu::ExpertLayout& lay = strata::kernels::cpu::expert_layout();
+    Impl& h = *helper_->impl_;
+#if defined(STRATA_PF_OWN_ONLY)
+    for (int64_t l = stage_lb_; l < stage_le_; ++l) {
+        if (lay.native && fused::native_supported(lay.fmt[(size_t) l].gu_type, lay.fmt[(size_t) l].d_type)) return false;
+    }
+    {
+        const core::OnDevice on_h(h.device);
+        for (int64_t l = stage_lb_; l < stage_le_; ++l) {
+            if (!peer_layer_i8_ok(l)) return false;
+        }
+    }
+    if (h.T < T || h.mixed == nullptr || h.Dm == nullptr || h.src_dev == nullptr || h.ids_identity == nullptr ||
+        h.ring <= STAGE)
+        return false;
+#else
     for (int64_t l = stage_lb_; l < stage_le_; ++l) {
         if (!(mmq_plan().any && mmq_plan().layer[(size_t) l])) return false;   // the peer computes on MMQ only
         if (lay.native && fused::native_supported(lay.fmt[(size_t) l].gu_type, lay.fmt[(size_t) l].d_type)) return false;
     }
-    Impl& h = *helper_->impl_;
     // the helper's buffers must be laid out for this chunk (the serve path lends every stage's at once)
     if (h.T < T || h.mixed == nullptr || h.Xq == nullptr || h.Hq == nullptr || h.GU == nullptr || h.H == nullptr ||
         h.Dm == nullptr || h.src_dev == nullptr || h.ids_identity == nullptr || h.bounds_dev == nullptr ||
         h.grp_gu == nullptr || h.grp_d == nullptr || !h.mmq_ctx || h.ring <= STAGE)
         return false;
+#endif
     PeerPrefill& P = *m.help_pp;
     P.T_max = T;
     P.cap_rows = T * K;
@@ -3491,6 +3533,38 @@ bool Prefill::bind_stage_helper(int64_t T) {
     P.Hq_g = h.Hq;
     P.GU_g = h.GU;
     P.H_g = h.H;
+#if defined(STRATA_PF_OWN_ONLY)
+    {
+        const core::OnDevice on_p(P.dev);
+        const size_t xq_need = (size_t) T * (size_t) (N / 32) * 36;
+        if (h.fr_xq != nullptr && h.fr_xq_rows >= T) {
+            P.fr_xq = h.fr_xq;
+        } else {
+            if (P.help_fr_xq_bytes < xq_need) {
+                if (P.help_fr_xq) { cudaFree(P.help_fr_xq); P.help_fr_xq = nullptr; P.help_fr_xq_bytes = 0; }
+                if (cudaMalloc(&P.help_fr_xq, xq_need) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+                P.help_fr_xq_bytes = xq_need;
+            }
+            P.fr_xq = P.help_fr_xq;
+        }
+        const size_t scr_need = std::max<size_t>(
+            strata::kernels::native_expert_i8_scratch_bytes(T, MMQ_GROUP, kFF),
+            strata::kernels::native_expert_scratch_bytes(T, kFF));
+        const size_t h_gu_bytes = (m.g != nullptr && h.T > 0)
+            ? moe_bufs((size_t) h.T, m.g->n_expert, h.fused_bufs, h.tail_req).gu * sizeof(float)
+            : 0;
+        if (h.GU != nullptr && h_gu_bytes >= scr_need) {
+            P.GU_g = h.GU;
+        } else {
+            if (P.help_i8_scr_bytes < scr_need) {
+                if (P.help_i8_scr) { cudaFree(P.help_i8_scr); P.help_i8_scr = nullptr; P.help_i8_scr_bytes = 0; }
+                if (cudaMalloc(&P.help_i8_scr, scr_need) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+                P.help_i8_scr_bytes = scr_need;
+            }
+            P.GU_g = (float*) P.help_i8_scr;
+        }
+    }
+#endif
     P.Dm_b[0] = h.Dm;
     P.Dm_b[1] = h.Dm + (size_t) T * N;
     P.src = h.src_dev;

@@ -587,7 +587,8 @@ bool rdna_gr_enabled() {
     if (arch_ok[dev] == 0) {
         cudaDeviceProp p{};
         arch_ok[dev] = (cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
-                        (gfx_arch_is_gfx11_wmma(p.gcnArchName) || gfx_arch_is_gfx12(p.gcnArchName))) ? 2 : 1;
+                        (gfx_arch_is_discrete_rdna2(p.gcnArchName) || gfx_arch_is_gfx11_wmma(p.gcnArchName) ||
+                         gfx_arch_is_gfx12(p.gcnArchName))) ? 2 : 1;
     }
     return arch_ok[dev] == 2;
 }

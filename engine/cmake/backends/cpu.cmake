@@ -47,6 +47,9 @@ if(STRATA_BUILD_TESTS)
   add_executable(gfx12_extra_test src/core/gfx12_extra_test.cpp src/core/arch_defaults.cpp)   # gfx12 extra defaults and their off switches
   target_include_directories(gfx12_extra_test PRIVATE include)
   add_test(NAME gfx12_extra_test COMMAND gfx12_extra_test)
+  add_executable(gfx103_extra_test src/core/gfx103_extra_test.cpp src/core/arch_defaults.cpp)   # discrete RDNA2 (gfx1030/1031/1032) defaults and off switches
+  target_include_directories(gfx103_extra_test PRIVATE include)
+  add_test(NAME gfx103_extra_test COMMAND gfx103_extra_test)
   add_executable(gfx11_extra_test src/core/gfx11_extra_test.cpp src/core/arch_defaults.cpp)   # discrete RDNA3 (gfx1100/1101/1102) defaults and off switches
   target_include_directories(gfx11_extra_test PRIVATE include)
   add_test(NAME gfx11_extra_test COMMAND gfx11_extra_test)
