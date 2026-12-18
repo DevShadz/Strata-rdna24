@@ -181,30 +181,49 @@ Follow the prompts to download and start a model. [Terminal guide](docs/TERMINAL
 
 ## Mixed-Architecture Multi-GPU · RDNA2 + RDNA4 (this fork)
 
-> **This fork** ships a `rdna24` HIP build compiled for both `gfx1030`/`gfx1031`/`gfx1032` (RDNA2: RX 6500/6600/6700/6800/6900)
-> and `gfx1200`/`gfx1201` (RDNA4: RX 9060/9070/9070 XT, Radeon AI PRO R9700).
-> One engine, no switching between builds, Windows and Linux.
+> **This fork** is based on **Strata 0.2.34 / Engine 0.1.84** and ships a `rdna24` HIP build (`q4_lite`, ROCm 10.2.0) supporting both **RDNA2** (`gfx1030`/`gfx1031`/`gfx1032`) and **RDNA4** (`gfx1200`/`gfx1201`).
+> Prebuilt Windows binaries (`gfx1032` + `gfx1200`): **[Latest Release →](https://github.com/DevShadz/Strata-rdna24/releases/latest)**
 
-Developed and tested on **RX 6700S 8 GB (gfx1032) + RX 9060 XT 16 GB (gfx1200)** on Windows WDDM.
+Developed and tested on **AMD Radeon RX 6700S 8 GB (`gfx1032`) + AMD Radeon RX 9060 XT 16 GB (`gfx1200`)** on Windows WDDM.
 
-**Engine fixes included in this fork:**
+**Fork engine & dual-GPU improvements:**
 
-| Fix | What it does |
+| Feature | What it does |
 | --- | --- |
-| Per-device WDDM VRAM floor | Each card keeps its own safety reserve (8 GB card: ~700 MiB, 16 GB card: ~2560 MiB) instead of inheriting CUDA0's already-adjusted value |
-| Per-device Q8\_0 hyper-connection weights | RDNA4 card gets its full architecture defaults (Q8\_0, `STRATA_GDN_HEAD`, WMMA paths) even when RDNA2 is listed as device 0 |
-| Mixed-arch `--pipeline-windows` | Auto-enables `--pipeline-windows 2` when _any_ stage runs RDNA4 (`gfx1200`/`gfx1201`), not just when device 0 is RDNA4 |
+| Per-device WDDM VRAM floor | Each card keeps its own safety reserve instead of inheriting CUDA0's adjusted budget |
+| Per-device architecture defaults | RDNA4 retains Q8\_0 hyper-connection weights and WMMA paths even when RDNA2 is device 0; discrete RDNA2 keeps `STRATA_Q6_PACKED` / `STRATA_Q8_PACKED` ungated by VRAM (`Q8_PACKED` automatically omitted when mixed with `gfx12`) |
+| Mixed-arch layer split & pipelining | Speed-weighted `--layer-split auto` across HIP generations and automatic `--pipeline-windows 2` whenever any stage runs RDNA4 |
+| Windows HIP GPU role mapping | Maps Desktop/WMI `gpu_cards` names via `strata-device --list-devices` when resolving `gpu_roles` to `HIP_VISIBLE_DEVICES` |
 
-**To use both cards in a single layer split (Windows):**
+**RDNA2 optimizations ported from community forks** ([`Kickskii/Strata-gfx1031-fork`](https://github.com/Kickskii/Strata-gfx1031-fork), [`Chaussure-sous-tes-pieds/Strata`](https://github.com/Chaussure-sous-tes-pieds/Strata), [`fgroo/NoTensorStrata`](https://github.com/fgroo/NoTensorStrata)):
+
+| Path / Switch | Behavior on RDNA2 (`gfx103x`) |
+| --- | --- |
+| Wave32 FP16 KV prompt attention (`qsa_prompt_attn_batch_w32`) | Active by default using native `v_dot2_f32_f16` (`STRATA_W32_FDOT2=0` selects FP32 FMA; `STRATA_NO_WAVE32_PATTN=1` reverts to decode attention) |
+| Wave32 DPP, `iq_sync_lds`, `Split<21>`, `hip_q80_mmvq2` | Active on discrete RDNA2 (`native_mmvq`, `iq_kernels`, `rdna_mmvq`, `hip_unsloth_dp4a`) without altering non-RDNA2 targets |
+| `STRATA_RDNA2_Q5K=1` | Opt-in RDNA2 `native_q5_k_mmvq` dot-product kernel |
+| `STRATA_DENSE_I8=1` | Opt-in W8A8 INT8 dense prefill GEMM (`sdot4` 128×128), gated per device to discrete RDNA2 only |
+| `STRATA_PATTN_SM60=1` | Opt-in Wave32 int8-KV prompt attention kernel (`qsa_pattn`) |
+| `STRATA_EXPDEC=1` + `STRATA_EXPDEC_GSW=1` / `STRATA_EXPDEC_DOWN=1` | Opt-in EXPDEC grouped MoE staging and fused gate/up/SwiGLU/`q8_1` (`expdec_gu_swiglu_q81_kernel`, discrete RDNA2) and `expdec_down16_kernel` |
+| `STRATA_HIP_VMM=1` / `--vram-elastic` | Opt-in HIP Virtual Memory Management expert arena resizing |
+| `STRATA_ROCBLAS_TUNING` (`mp=`) + `gfx1031` table | Optional `mp=` header parsing for multi-CU rocBLAS tuning files (`terminal/tools/hip/gfx1031-rocblas-5.4.0.ad84daa81c.txt`) |
+
+**Install the prebuilt Windows HIP release (`strata-windows-x64-hip.zip`):**
+
+```powershell
+strata components add-build --shape q4_lite .\strata-windows-x64-hip
+strata launch --family qwen --model q2_0 --yes --no-tui --gpu 1,0 --layer-split auto --mtp
+```
+
+**Or build from source (`custom-mod`):**
 
 ```bat
 set STRATA_HIP_ARCHS=gfx1030;gfx1031;gfx1032;gfx1200;gfx1201
 terminal\tools\hip\build_windows.bat
-strata components add-build dist\strata-windows-x64-hip
-strata launch --family qwen --model q2_0 --yes --no-tui --gpu 1,0 --layer-split auto --mtp
+strata components add-build --shape q4_lite dist\strata-windows-x64-hip
 ```
 
-Put the smaller card first (`--gpu 1,0` = Helper: 6700S, Main: 9060 XT). The engine splits layers proportionally to free VRAM.
+Put the smaller card first (`--gpu 1,0` = Helper: 6700S, Main: 9060 XT). The engine splits layers proportionally to free VRAM and card generation speed.
 
 See [docs/AMD_HIP.md](docs/AMD_HIP.md#two-amd-families-in-one-pc-build-it-yourself) and [docs/MULTI_GPU.md](docs/MULTI_GPU.md) for tuning options.
 
