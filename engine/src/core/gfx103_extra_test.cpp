@@ -49,9 +49,17 @@ int main() {
         const auto ex_lin     = gfx103_discrete_exact_env(g, false, false, false);
         const auto ex_win     = gfx103_discrete_exact_env(g, false, true, false);
         const auto ex_win_mix = gfx103_discrete_exact_env(g, false, true, true);
+#if !(defined(STRATA_Q4_OPT) && defined(STRATA_USE_HIP))
         CHECK(ex_lin.size() == 24);
         CHECK(ex_win.size() == 26);
         CHECK(ex_win_mix.size() == 25);
+        CHECK(has_kv(ex_lin, "STRATA_ATTN_LANECELL", "1"));
+#else
+        CHECK(ex_lin.size() == 23);
+        CHECK(ex_win.size() == 25);
+        CHECK(ex_win_mix.size() == 24);
+        CHECK(!has_kv(ex_lin, "STRATA_ATTN_LANECELL", "1"));
+#endif
         CHECK(has_kv(ex_lin, "STRATA_GDN_HEAD", "1"));
         CHECK(has_kv(ex_lin, "STRATA_GDN_PP", "2"));
         CHECK(has_kv(ex_lin, "STRATA_EXPERT_V2", "1"));

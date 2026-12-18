@@ -433,6 +433,27 @@ bool arch_is_gfx12_wmma() {
     return ok[dev] == 2;
 }
 
+bool arch_is_discrete_rdna2() {
+    static int ok[64] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
+    if (ok[dev] == 0) {
+        cudaDeviceProp p{};
+        ok[dev] = (cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
+                   gfx_arch_is_discrete_rdna2(p.gcnArchName)) ? 2 : 1;
+    }
+    return ok[dev] == 2;
+}
+
+bool rdna_kq_gfx1030_enabled() {
+    static const int env = [] {
+        const char* v = std::getenv("STRATA_RDNA_KQ_GFX1030");
+        return v != nullptr ? (v[0] != '0' ? 1 : 0) : -1;
+    }();
+    if (env == 0) return false;
+    return env == 1 ? true : arch_is_discrete_rdna2();
+}
+
 }  // namespace
 
 bool rdna_q6k_enabled() {
@@ -454,8 +475,22 @@ bool rdna_kq_mmvq(int type, const void* w, const void* xq, float* y, int n_in, i
 
 bool rdna_kq_mmvq2(int type, const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream,
                    const void* w2v, float* y2, int n_out2) {
-    if (!rdna_q6k_enabled() || n_in % QK != 0 || ncols < 1 || ncols > 16) return false;
-    if (w2v != nullptr && n_out % 8 != 0) return false;
+    const bool full_on = rdna_q6k_enabled();
+    const bool g1030_on = !full_on && rdna_kq_gfx1030_enabled();
+    if ((!full_on && !g1030_on) || n_in % (type == 8 ? 32 : QK) != 0 || ncols < 1 || ncols > 16) return false;
+    if (w2v != nullptr && type != 8 && n_out % 8 != 0) return false;
+    if (g1030_on && type != 8) {
+        if (w2v != nullptr) {
+            if (type == 13) { /* ncols >= 1 */ }
+            else if (type == 12) { if (ncols < 2) return false; }
+            else if (type == 23) { if (ncols < 4) return false; }
+            else return false;
+        } else {
+            if (type == 12) { if (n_out < 8192 || ncols < 4) return false; }
+            else if (type == 13 || type == 23) { if (n_out < 8192 || ncols < 5) return false; }
+            else return false;
+        }
+    }
     const auto* wb = static_cast<const uint8_t*>(w);
     const auto* w2 = static_cast<const uint8_t*>(w2v);
     const auto* x = static_cast<const Q81*>(xq);
@@ -468,12 +503,12 @@ bool rdna_kq_mmvq2(int type, const void* w, const void* xq, float* y, int n_in, 
         float* y2c = y2 ? (y2 + (size_t) c0 * n_out2) : nullptr;
         switch (type) {
             case 12:
-                if (ncols < 4 && std::getenv("STRATA_RDNA_KQ_ALL") == nullptr &&
+                if (!g1030_on && ncols < 4 && std::getenv("STRATA_RDNA_KQ_ALL") == nullptr &&
                     !(strata::core::rdna23_active() && !strata::core::rdna23_exact()) && !strata::core::halo_q4_fast()) return false;   // RDNA23 (not exact) or the Strix Halo fast form
                 kq_launch_slice<12>(wb, xc, yc, n_in, n_out, nc, s, w2, y2c, n_out2);
                 break;
             case 13:
-                if (ncols < 4 && std::getenv("STRATA_RDNA_KQ_ALL") == nullptr &&
+                if (!g1030_on && ncols < 4 && std::getenv("STRATA_RDNA_KQ_ALL") == nullptr &&
                     !(strata::core::rdna23_active() && !strata::core::rdna23_exact()) && !strata::core::halo_q4_fast()) return false;
                 kq_launch_slice<13>(wb, xc, yc, n_in, n_out, nc, s, w2, y2c, n_out2);
                 break;
@@ -484,6 +519,17 @@ bool rdna_kq_mmvq2(int type, const void* w, const void* xq, float* y, int n_in, 
                 kq_launch_slice<21>(wb, xc, yc, n_in, n_out, nc, s, w2, y2c, n_out2);
                 break;
             case 8:
+                if (w2 != nullptr) {
+                    if (!strata::kernels::hip_unsloth::hip_unsloth_dp4a_mmvq2(
+                            8, wb, w2, xc, yc, y2c, n_in, n_out, n_out2, nc, 1.0f, s)) {
+                        return false;
+                    }
+                } else {
+                    if (!strata::kernels::hip_unsloth::hip_unsloth_dp4a_mmvq(type, wb, xc, yc, n_in, n_out, nc, 1.0f, s)) {
+                        return false;
+                    }
+                }
+                break;
             case 18:
                 if (w2 != nullptr) return false;
                 if (!strata::kernels::hip_unsloth::hip_unsloth_dp4a_mmvq(type, wb, xc, yc, n_in, n_out, nc, 1.0f, s)) {

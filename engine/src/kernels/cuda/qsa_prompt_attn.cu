@@ -6263,6 +6263,8 @@ bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int3
     }
     if (n_q >= 16 && qsa_prompt_attn_rx6700_batch(q, pools, ids, steps, cap, s, attn, n_q, stream))
         return true;
+    if (pools.k_pool != nullptr && pools.v_pool != nullptr)
+        return qsa_prompt_attn_batch_w32(q, pools, ids, steps, cap, s, attn, n_q, stream);
     return false;
 #endif
     if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !ids || !steps || !pools.page_table)

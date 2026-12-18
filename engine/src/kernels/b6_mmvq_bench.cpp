@@ -56,6 +56,19 @@ const Case CASES[] = {
     {"router BF16", 30, 2560, 512, 1, 2, {-1, -1}},
     {"head Q5_K", 13, 2560, 248320, 256, 176, {0, 2}},
 };
+// STRATA_BENCH_MODEL=qwen4: Qwen4-35B-A3B's dense projections instead (n_embd 2048; Unsloth UD-IQ4_XS trunk:
+// GDN qkv / gate Q5_K, everything else Q8_0, the head Q6_K)
+const Case QWEN4_CASES[] = {
+    {"q4 gdn qkv Q5_K", 13, 2048, 8192, 256, 176, {0, 2}},
+    {"q4 gdn gate Q5_K", 13, 2048, 4096, 256, 176, {0, 2}},
+    {"q4 gdn out Q8_0", 8, 4096, 2048, 32, 34, {0, -1}},
+    {"q4 qsa q Q8_0", 8, 2048, 8192, 32, 34, {0, -1}},
+    {"q4 qsa k Q8_0", 8, 2048, 512, 32, 34, {0, -1}},
+    {"q4 qsa out Q8_0", 8, 4096, 2048, 32, 34, {0, -1}},
+    {"q4 shexp up Q8_0", 8, 2048, 512, 32, 34, {0, -1}},
+    {"q4 shexp dn Q8_0", 8, 512, 2048, 32, 34, {0, -1}},
+    {"q4 head Q6_K", 14, 2048, 248320, 256, 210, {208, -1}},
+};
 const int WIDTHS[] = {1, 2, 3, 4, 5, 8};
 
 bool ck(cudaError_t e, const char* what) {
@@ -137,7 +150,12 @@ int main(int argc, char** argv) {
         if (!ck(cudaStreamCreate(&s), "stream")) return 1;
         std::vector<cudaEvent_t> ev((size_t) 2 * reps);
         for (auto& e : ev) cudaEventCreate(&e);
-        for (const Case& c : CASES) {
+        const char* bm = std::getenv("STRATA_BENCH_MODEL");
+        const bool q4 = bm != nullptr && std::strcmp(bm, "qwen4") == 0;
+        const Case* cb = q4 ? QWEN4_CASES : CASES;
+        const size_t cn = q4 ? sizeof(QWEN4_CASES) / sizeof(Case) : sizeof(CASES) / sizeof(Case);
+        for (const Case* cp = cb; cp != cb + cn; ++cp) {
+            const Case& c = *cp;
             if (c.type != 30 && !K::native_mmvq_supported(c.type)) {
                 std::printf("%-18s unsupported type %d\n", c.name, c.type);
                 continue;

@@ -12,6 +12,7 @@
 
 #ifdef STRATA_USE_HIP
 #include "wmma_gemm.h"
+#include "dense_i8.h"   // E947: STRATA_DENSE_I8 (W8A8 int8 dense prompt GEMMs, HIP)
 #endif
 
 #include <cublas_v2.h>
@@ -136,8 +137,11 @@ __global__ void bf16_to_f16_rows(const uint16_t* __restrict__ s, __half* __restr
 #endif
 }  // namespace
 
+static bool g_f16_range_host = false;
+
 void gemm_set_f16_range(bool on) {
 #if defined(__HIPCC__)
+    g_f16_range_host = on;
     const int v = on ? 1 : 0;
     if (cudaMemcpyToSymbol(g_f16_range_on_g, &v, sizeof v) != cudaSuccess) {
         std::fprintf(stderr, "prefill gemm: setting the FP16 range check failed: %s\n", cudaGetErrorString(cudaGetLastError()));
@@ -876,6 +880,12 @@ Gemm::~Gemm() {
 #if defined(__HIPCC__) && defined(STRATA_ROCBLAS_AVAILABLE)
     delete static_cast<RocBlasState*>(rocblas_state_);
 #endif
+#ifdef STRATA_USE_HIP
+    if (i8_buf_) {
+        strata_dense_i8_free(*static_cast<StrataDenseI8Buf*>(i8_buf_));
+        delete static_cast<StrataDenseI8Buf*>(i8_buf_);
+    }
+#endif
 #if !defined(__HIPCC__) && defined(STRATA_CUBLASLT_MXFP8)
     delete static_cast<strata::prefill::mxfp8::State*>(mxfp8_state_);
 #ifdef STRATA_RTX30_CUDA
@@ -1333,7 +1343,7 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
         for (int64_t r0 = 0; r0 < N; r0 += rows) {
             const int64_t n = std::min(rows, N - r0);
             bf16_to_f16_rows<<<1024, 256, 0, (cudaStream_t) stream_>>>(W + r0 * K, (__half*) scratch_, n * K);
-            f16_inplace(X, scratch_, Y + r0, T, n, K, ldy);
+            f16_inplace(X, scratch_, Y + r0, T, n, K, ldy, true);
         }
         return;
     }
@@ -1542,7 +1552,11 @@ void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_
     }
 #endif
 #if defined(__HIPCC__)
-    if (f16_io_ && beta == 0.0f) { f16_inplace(X, W, Y, T, N, K, ldy); return; }
+    if (f16_io_ && beta == 0.0f) {
+        const bool w_scratch = (W != nullptr && (W == scratch_ || (side_scratch_ && W == side_scratch_)));
+        f16_inplace(X, W, Y, T, N, K, ldy, w_scratch);
+        return;
+    }
 #endif
     const float alpha = 1.0f;
 #if defined(__HIPCC__) && defined(STRATA_HIPBLASLT_AVAILABLE)
@@ -1684,12 +1698,33 @@ bool Gemm::native_mmq(const uint16_t* X, int type, const void* W, float* Y, int6
     return true;
 }
 #endif
-void Gemm::f16_inplace(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy) {
+void Gemm::f16_inplace(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
+                       bool w_scratch) {
 #if defined(__HIPCC__)
     const float one = 1.0f, zero = 0.0f;
     bool done = false;
+#if defined(STRATA_USE_HIP)
+    // E947 (opt-in STRATA_DENSE_I8=1): W8A8 int8 when W is the scratch this call's weight was just written into.
+    if (w_scratch && strata_dense_i8_mode() != 0) {
+        if (i8_buf_ == nullptr) i8_buf_ = new StrataDenseI8Buf();
+        auto& b = *static_cast<StrataDenseI8Buf*>(i8_buf_);
+        int64_t ci = -1;
+        const int64_t rr = std::min<int64_t>(T, 128);
+        uint16_t* ref = nullptr;
+        if (T >= 128 && strata_dense_i8_check_take(ci) && (ref = strata_dense_i8_ref(b, rr * N * 4, stream_)) != nullptr)
+            ck(cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) rr, (int) K, &one, W,
+                            CUDA_R_16F, (int) K, X, CUDA_R_16F, (int) K, &zero, ref, CUDA_R_16F, (int) N,
+                            CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
+               "cublasGemmEx f16 (STRATA_DENSE_I8_CHECK reference)");
+        static const bool dbg_nan_i8 = std::getenv("STRATA_DBG_NAN") != nullptr;
+        const bool f32o = strata_dense_i8_f32o_on() && !dbg_nan_i8 && !g_f16_range_host && ref == nullptr;
+        done = strata_dense_i8_f16o(X, const_cast<uint16_t*>(W), Y, T, N, K, ldy, b, stream_, f32o, nullptr);
+        if (done && ref != nullptr) strata_dense_i8_check_report(ci, ref, Y, rr, T, N, K, ldy, stream_);
+        if (done && f32o) return;
+    }
+#endif
 #if defined(STRATA_ROCBLAS_AVAILABLE)
-    done = try_rocblas_f16o(rocblas_state_, X, W, Y, T, N, K, ldy);   // the table's kernel for this shape, if any
+    if (!done) done = try_rocblas_f16o(rocblas_state_, X, W, Y, T, N, K, ldy);   // the table's kernel for this shape, if any
 #endif
     if (!done) {
         ck(cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T, (int) K, &one, W,

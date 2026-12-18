@@ -47,7 +47,10 @@ inline std::vector<std::pair<std::string, std::string>> gfx103_discrete_exact_en
         // Decode (bitwise-exact)
         {"STRATA_Q6_PACKED", "1"},
         {"STRATA_MMVF_ROWS", "1"},
+#if !(defined(STRATA_Q4_OPT) && defined(STRATA_USE_HIP))
+        // not in the HIP Qwen4 (q4_lite) build (matches gfx11_extra.hpp)
         {"STRATA_ATTN_LANECELL", "1"},
+#endif
         {"STRATA_ATTN_MERGE_V2", "1"},
         {"STRATA_EXPERT_V2", "1"},
         {"STRATA_EXPERT_V2K", "1"},

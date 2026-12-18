@@ -238,6 +238,11 @@ __device__ __forceinline__ __half2 hip_q8_1_ds(float d, float sum) {
 bool hip_unsloth_dp4a_mmvq(int ggml_type, const void* W_quant, const void* X_q8_1, float* Y,
                            int n_in, int n_out, int ncols, float global_scale, void* stream);
 
+/// Fused dual-matrix Wave32 DP4A decode GEMV (e.g. Q8_0 wqkv + wg on shared X_q8_1 staged in LDS).
+bool hip_unsloth_dp4a_mmvq2(int ggml_type, const void* W1, const void* W2, const void* X_q8_1,
+                            float* Y1, float* Y2, int n_in, int n_out1, int n_out2,
+                            int ncols, float global_scale, void* stream);
+
 /// Fused EXP_MODE=8 gate + up + SwiGLU + q8_1 quantization in one launch (LDS activation + grid
 /// staging, hoisted weight decode, exact NVFP4 s_gate/s_up tail scales, 65535-safe group striding).
 /// Declines (returns false) whenever `L.had_block != 0` or `L.n_ff % 32 != 0` or unsupported type.

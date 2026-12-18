@@ -3,6 +3,7 @@
 // CUDA device intrinsics used by Strata kernels on supported wave32 HIP targets.
 // This header is included only from the HIP cuda_runtime compatibility shim.
 #if defined(__HIPCC__)
+#include <hip/hip_fp16.h>
 #include <hip/hip_version.h>
 
 #include <cstdint>
@@ -88,6 +89,28 @@ __device__ __forceinline__ int vcmpne4(int a, int b) {
     const uint32_t t = static_cast<uint32_t>(a) ^ static_cast<uint32_t>(b);
     const uint32_t nonzero = (((t & ~kHigh) + ~kHigh) | t) & kHigh;
     return static_cast<int>((nonzero >> 7) * 0xffu);
+}
+
+// RDNA2+ native v_dot2_f32_f16 (RDNA1 gfx1010/gfx1011/gfx1012 fall back to two FP32 FMAs).
+__device__ __forceinline__ float fdot2(__half2 a, __half2 b, float c) {
+#if defined(__HIP_DEVICE_COMPILE__) && !(defined(__gfx1010__) || defined(__gfx1011__) || defined(__gfx1012__))
+    using f16x2 = _Float16 __attribute__((ext_vector_type(2)));
+    union U { __half2 h2; f16x2 v2; };
+    const U ua{a}, ub{b};
+    return __builtin_amdgcn_fdot2(ua.v2, ub.v2, c, false);
+#else
+    const float2 af = __half22float2(a);
+    const float2 bf = __half22float2(b);
+    return fmaf(af.x, bf.x, fmaf(af.y, bf.y, c));
+#endif
+}
+
+// Fast 4-instruction sign application for positive i-quant codebook grids (g_byte in 1..127).
+// Since g_byte >= 1, (g_byte ^ 0xFF) + 1 = 256 - g_byte <= 255 never carries across byte lanes.
+__device__ __forceinline__ int apply_signs_nib_pos(uint32_t grid, uint32_t nib) {
+    const uint32_t b = __umul24(nib & 0xFu, 0x204081u) & 0x01010101u;
+    const uint32_t m = b * 0xFFu;
+    return static_cast<int>((grid ^ m) + b);
 }
 
 // CUDA's mask argument describes participating lanes. The current kernel set uses full

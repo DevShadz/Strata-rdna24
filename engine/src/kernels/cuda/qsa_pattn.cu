@@ -22,8 +22,11 @@
 #include <cstdlib>
 #include <cstring>
 
-#if !defined(__HIPCC__) && defined(STRATA_EXPERIMENTAL_SM60)
-#define STRATA_PATTN_BUILT 1   // the CUDA build with STRATA_EXPERIMENTAL_SM60 only (not HIP, not Metal)
+#if (!defined(__HIPCC__) && defined(STRATA_EXPERIMENTAL_SM60)) || (defined(__HIPCC__) && !defined(STRATA_HIP_GFX906))
+// the CUDA build with STRATA_EXPERIMENTAL_SM60, and the HIP builds other than gfx906 (wave32 RDNA): a card without matrix
+// cores (RDNA2) otherwise reads the prompt's QSA attention with the decode kernel 32 queries at a time; these kernels are
+// plain FP32 / int8 with warp shuffles only.  Still opt-in (STRATA_PATTN_SM60=1); sm6x_device() checks the warp size on HIP.
+#define STRATA_PATTN_BUILT 1
 #include <cuda_fp16.h>
 #else
 #define STRATA_PATTN_BUILT 0
@@ -398,6 +401,18 @@ __global__ void __launch_bounds__(64) ps_value_d4_kernel(QsaAttnPools p, const i
 }
 
 bool sm6x_device() {
+#if defined(__HIPCC__)
+    // HIP: the compute capability major is not an sm_6x number (10 on gfx103x); the kernels need a 32-lane warp only.
+    static int ws[64] = {};
+    int hdev = 0;
+    if (cudaGetDevice(&hdev) != cudaSuccess || hdev < 0 || hdev >= 64) { cudaGetLastError(); return false; }
+    if (ws[hdev] == 0) {
+        int w = 0;
+        if (cudaDeviceGetAttribute(&w, hipDeviceAttributeWarpSize, hdev) != cudaSuccess) { cudaGetLastError(); return false; }
+        ws[hdev] = w;
+    }
+    return ws[hdev] == 32;
+#else
     static int cc[64] = {};
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
@@ -410,6 +425,7 @@ bool sm6x_device() {
         cc[dev] = major;
     }
     return cc[dev] == 6;
+#endif
 }
 
 }  // namespace

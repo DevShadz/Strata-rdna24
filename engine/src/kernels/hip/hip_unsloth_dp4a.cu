@@ -393,6 +393,79 @@ void launch_dp4a_mmvq_ty(const uint8_t* W, std::size_t rb, const block_q8_1* X, 
     }
 }
 
+// Dual-matrix Q8_0 MMVQ with LDS-staged X_q8_1 (shared across all 8 waves per block)
+template <int NC, bool USE_LDS>
+__global__ void __launch_bounds__(256) hip_q80_mmvq2_kernel(
+    const uint8_t* __restrict__ W1, const uint8_t* __restrict__ W2,
+    std::size_t row_bytes, const block_q8_1* __restrict__ X,
+    float* __restrict__ Y1, float* __restrict__ Y2,
+    int n_in, int n_out1, int n_out2, int b1, float global_scale) {
+    extern __shared__ int sx_raw[];
+    const int tid = threadIdx.x;
+    const int wave = tid >> 5;
+    const int lane = tid & 31;
+    const int xb = n_in / 32;
+    const block_q8_1* xs = X;
+    if constexpr (USE_LDS) {
+        const int n_ints = NC * xb * 9;
+        const int* xg = reinterpret_cast<const int*>(X);
+        for (int i = tid; i < n_ints; i += 256) {
+            sx_raw[i] = xg[i];
+        }
+        __syncthreads();
+        xs = reinterpret_cast<const block_q8_1*>(sx_raw);
+    }
+
+    int blk = static_cast<int>(blockIdx.x);
+    const bool is_w2 = (W2 != nullptr) && (blk >= b1);
+    if (is_w2) blk -= b1;
+    const int row = blk * 8 + wave;
+    const int n_out = is_w2 ? n_out2 : n_out1;
+    if (row >= n_out) return;
+
+    const uint8_t* wr = (is_w2 ? W2 : W1) + static_cast<std::size_t>(row) * row_bytes;
+    float* yc = is_w2 ? Y2 : Y1;
+
+    using S = HipSplit<8>;
+    const int n_items = xb * S::ipb;
+    float acc[NC];
+#pragma unroll
+    for (int c = 0; c < NC; ++c) acc[c] = 0.0f;
+
+    for (int k = lane; k < n_items; k += 32) {
+        const int kbx = k / S::ipb;
+        const int iqs = S::step * (k % S::ipb);
+        const typename S::W rw = S::load(wr, kbx, iqs, nullptr);
+#pragma unroll
+        for (int c = 0; c < NC; ++c) {
+            acc[c] += S::apply(rw, xs + static_cast<std::size_t>(c) * xb + kbx, iqs);
+        }
+    }
+
+#pragma unroll
+    for (int c = 0; c < NC; ++c) {
+        const float v = hip_wsum32(acc[c]) * global_scale;
+        if (lane == 0) yc[static_cast<std::size_t>(c) * n_out + row] = v;
+    }
+}
+
+template <bool USE_LDS>
+void launch_q80_mmvq2(const uint8_t* W1, const uint8_t* W2, std::size_t rb,
+                      const block_q8_1* xc, float* y1c, float* y2c,
+                      int n_in, int n_out1, int n_out2, int nc, unsigned blocks, int b1,
+                      std::size_t sh, float gscale, hipStream_t s) {
+    switch (nc) {
+        case 1: hip_q80_mmvq2_kernel<1, USE_LDS><<<blocks, 256, sh, s>>>(W1, W2, rb, xc, y1c, y2c, n_in, n_out1, n_out2, b1, gscale); break;
+        case 2: hip_q80_mmvq2_kernel<2, USE_LDS><<<blocks, 256, sh, s>>>(W1, W2, rb, xc, y1c, y2c, n_in, n_out1, n_out2, b1, gscale); break;
+        case 3: hip_q80_mmvq2_kernel<3, USE_LDS><<<blocks, 256, sh, s>>>(W1, W2, rb, xc, y1c, y2c, n_in, n_out1, n_out2, b1, gscale); break;
+        case 4: hip_q80_mmvq2_kernel<4, USE_LDS><<<blocks, 256, sh, s>>>(W1, W2, rb, xc, y1c, y2c, n_in, n_out1, n_out2, b1, gscale); break;
+        case 5: hip_q80_mmvq2_kernel<5, USE_LDS><<<blocks, 256, sh, s>>>(W1, W2, rb, xc, y1c, y2c, n_in, n_out1, n_out2, b1, gscale); break;
+        case 6: hip_q80_mmvq2_kernel<6, USE_LDS><<<blocks, 256, sh, s>>>(W1, W2, rb, xc, y1c, y2c, n_in, n_out1, n_out2, b1, gscale); break;
+        case 7: hip_q80_mmvq2_kernel<7, USE_LDS><<<blocks, 256, sh, s>>>(W1, W2, rb, xc, y1c, y2c, n_in, n_out1, n_out2, b1, gscale); break;
+        default: hip_q80_mmvq2_kernel<8, USE_LDS><<<blocks, 256, sh, s>>>(W1, W2, rb, xc, y1c, y2c, n_in, n_out1, n_out2, b1, gscale); break;
+    }
+}
+
 // ===========================================================================
 // 2. Fused EXP_MODE=8 gate + up + SwiGLU + q8_1 (all 7 Unsloth quant types)
 //    - 1 block computes 32 features (32 gate + 32 up rows) = 1 q8_1 output block per entry
@@ -667,6 +740,38 @@ bool hip_unsloth_dp4a_mmvq(int ggml_type, const void* W_quant, const void* X_q8_
         case 23: launch_dp4a_mmvq_ty<23>(wb, rb, xq, Y, n_in, n_out, ncols, global_scale, s); break;
         case 40: launch_dp4a_mmvq_ty<40>(wb, rb, xq, Y, n_in, n_out, ncols, global_scale, s); break;
         default: return false;
+    }
+    return hipGetLastError() == hipSuccess;
+}
+
+bool hip_unsloth_dp4a_mmvq2(int ggml_type, const void* W1, const void* W2, const void* X_q8_1,
+                            float* Y1, float* Y2, int n_in, int n_out1, int n_out2,
+                            int ncols, float global_scale, void* stream) {
+    if (ggml_type != 8 || !W1 || !X_q8_1 || !Y1 || n_in <= 0 || n_out1 <= 0 || ncols < 1) return false;
+    if (W2 && (!Y2 || n_out2 <= 0)) return false;
+    const std::size_t rb = hip_quant_row_bytes(8, n_in);
+    if (rb == 0u) return false;
+
+    const auto* w1b = static_cast<const uint8_t*>(W1);
+    const auto* w2b = static_cast<const uint8_t*>(W2);
+    const auto* xq = static_cast<const block_q8_1*>(X_q8_1);
+    hipStream_t s = static_cast<hipStream_t>(stream);
+    const int xs = n_in / 32;
+    const int b1 = (n_out1 + 7) / 8;
+    const int b2 = w2b ? (n_out2 + 7) / 8 : 0;
+    const unsigned blocks = static_cast<unsigned>(b1 + b2);
+
+    for (int c0 = 0; c0 < ncols; c0 += 8) {
+        const int nc = (ncols - c0) < 8 ? (ncols - c0) : 8;
+        const block_q8_1* xc = xq + static_cast<std::size_t>(c0) * xs;
+        float* y1c = Y1 + static_cast<std::size_t>(c0) * n_out1;
+        float* y2c = Y2 ? (Y2 + static_cast<std::size_t>(c0) * n_out2) : nullptr;
+        const std::size_t sh = static_cast<std::size_t>(nc) * static_cast<std::size_t>(xs) * sizeof(block_q8_1);
+        if (sh <= 49152u) {
+            launch_q80_mmvq2<true>(w1b, w2b, rb, xc, y1c, y2c, n_in, n_out1, n_out2, nc, blocks, b1, sh, global_scale, s);
+        } else {
+            launch_q80_mmvq2<false>(w1b, w2b, rb, xc, y1c, y2c, n_in, n_out1, n_out2, nc, blocks, b1, 0u, global_scale, s);
+        }
     }
     return hipGetLastError() == hipSuccess;
 }

@@ -3,7 +3,7 @@
 # and Q4_MIXER_DEFS (compile definitions: the q/k head pairing of the HF checkpoint order).
 set(_kc ${engine_root}/src/kernels/cuda)
 set(Q4_MIXER_KERNELS
-  ${_kc}/qsa.cu ${_kc}/qsa_decode_attn.cu ${_kc}/qsa_prompt_attn.cu ${_kc}/qsa_select.cu ${_kc}/qsa_pattn.cu
+  ${_kc}/qsa.cu ${_kc}/qsa_decode_attn.cu ${_kc}/qsa_prompt_attn.cu ${_kc}/qsa_prompt_attn_w32.cu ${_kc}/qsa_select.cu ${_kc}/qsa_pattn.cu
   ${_kc}/fused_gdn.cu ${_kc}/verify_kernels.cu ${_kc}/rope.cu ${_kc}/kv_q8.cu ${_kc}/kv_q4.cu ${_kc}/kv_stream.cu
   ${_kc}/native_rope.cu ${_kc}/native_qsa.cu ${_kc}/native_qsa_indexer.cu ${_kc}/native_qsa_score.cu
   ${engine_root}/src/prefill/gdn_chunk.cu
